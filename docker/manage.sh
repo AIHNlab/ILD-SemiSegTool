@@ -158,6 +158,26 @@ compose() {
   else docker compose "$@"; fi
 }
 ALPINE=docker.io/library/alpine:3.20
+
+# The gateway's Dockerfile keeps its package and webpack caches between builds
+# (RUN --mount=type=cache), which needs BuildKit - Docker's buildx plugin. The
+# Ubuntu/Debian "docker.io" package comes without it, and Docker then falls
+# back to the old builder, which fails on those lines. (Podman has it built in.)
+need_buildkit() {
+  [ "$E" = docker ] || return 0
+  docker buildx version >/dev/null 2>&1 && return 0
+  echo "Error: Docker's build plugin (buildx) is missing - the viewer build needs it." >&2
+  if command -v apt-get >/dev/null 2>&1; then
+    echo "  Install it:  sudo apt-get update && sudo apt-get install -y docker-buildx" >&2
+    echo "  (with Docker's own packages instead: sudo apt-get install -y docker-buildx-plugin)" >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    echo "  Install it:  sudo dnf install -y docker-buildx-plugin" >&2
+  else
+    echo "  Install it: https://docs.docker.com/go/buildx/" >&2
+  fi
+  echo "  Then run ./manage.sh build again." >&2
+  exit 1
+}
 # Files a helper container creates: rootful Docker writes them as root, so hand
 # them to the current user. (Rootless Podman's root already is the current user.)
 chown_cmd() { [ "$E" = docker ] && echo "&& chown $(id -u):$(id -g) $1" || true; }
@@ -583,7 +603,7 @@ case "$cmd" in
     gpu_report || true
     ;;
   build)
-    need_env; resolve_gpu; compose build "$@"
+    need_env; resolve_gpu; need_buildkit; compose build "$@"
     ;;
   up | start)
     need_env; echo "Checking model weights..."
@@ -591,6 +611,7 @@ case "$cmd" in
       echo "Fetching the missing weights from Hugging Face..."
       fetch_models && check_models || die "model weights missing - see above (nothing was started)"
     fi
+    ctr image inspect ild-gateway:latest >/dev/null 2>&1 || need_buildkit  # first start builds it
     resolve_gpu; generate_users; compose up -d --remove-orphans
     podman_boot
     clean_up
