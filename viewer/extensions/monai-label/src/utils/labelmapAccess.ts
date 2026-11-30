@@ -182,18 +182,15 @@ function volume3dViewports(): any[] {
   return viewports;
 }
 
-// 3D view see-through: every class's surface is drawn at surfaceOpacity,
-// except the fissures (always solid) - so with the lobes see-through, their
-// borders and the detected fissures between them can be seen. Applied to each
-// new surface actor (tagSurfaceActors) and to all of them on a change
-// (setSurfaceOpacity); cornerstone never resets an actor's opacity itself.
-let surfaceOpacity = 1;
-const SOLID_CLASS = /fissure/i;
+// 3D view opacity, per class (segment index -> 0..1, default 1). Applied to
+// each new surface actor (tagSurfaceActors) and to all of them on a change
+// (setSurfaceOpacities); cornerstone never resets an actor's opacity itself.
+const surfaceOpacities = new Map<number, number>();
+
+export const getSurfaceOpacity = (segmentIndex: number) => surfaceOpacities.get(segmentIndex) ?? 1;
 
 function applySurfaceOpacity(actor, segmentIndex) {
-  const segmentation = cornerstoneTools.segmentation.state.getSegmentation(SEGMENTATION_ID) as any;
-  const label = segmentation?.segments?.[segmentIndex]?.label || '';
-  actor?.getProperty?.()?.setOpacity(SOLID_CLASS.test(label) ? 1 : surfaceOpacity);
+  actor?.getProperty?.()?.setOpacity(getSurfaceOpacity(segmentIndex));
 }
 
 const surfaceSegmentIndex = (entry) =>
@@ -201,12 +198,11 @@ const surfaceSegmentIndex = (entry) =>
     ? Number(entry.representationUID.slice(SURFACE_UID_PREFIX.length))
     : null;
 
-export function getSurfaceOpacity() {
-  return surfaceOpacity;
-}
-
-export function setSurfaceOpacity(value: number) {
-  surfaceOpacity = Math.min(1, Math.max(0.05, value));
+// values: {segmentIndex: opacity 0..1}
+export function setSurfaceOpacities(values: Record<number, number>) {
+  for (const [key, value] of Object.entries(values)) {
+    surfaceOpacities.set(Number(key), Math.min(1, Math.max(0, value)));
+  }
   for (const viewport of volume3dViewports()) {
     for (const entry of viewport.getActors?.() || []) {
       const segmentIndex = surfaceSegmentIndex(entry);
@@ -216,6 +212,22 @@ export function setSurfaceOpacity(value: number) {
     }
     viewport.render?.();
   }
+}
+
+// Segmentation surface actors drawn in the 3D views; -1 if there's no 3D view.
+export function surfaceActorCount() {
+  const viewports = volume3dViewports();
+  if (!viewports.length) {
+    return -1;
+  }
+  return viewports.reduce(
+    (n, viewport) =>
+      n +
+      (viewport.getActors?.() || []).filter(
+        (entry) => isUntaggedSurfaceActor(entry) || entry.representationUID?.startsWith(SURFACE_UID_PREFIX)
+      ).length,
+    0
+  );
 }
 
 // Wraps each 3D viewport's addActor to label new surface actors; removes

@@ -373,7 +373,13 @@ clean_up() {
   fi
   ctr container prune -f --filter label=com.docker.compose.project=ild-semiseg >/dev/null 2>&1 || true
   ctr image prune -f >/dev/null 2>&1 || true
-  if [ "$E" = docker ]; then docker builder prune -f >/dev/null 2>&1 || true; fi
+  # Build cache: keep the most recently used 30 GB (the viewer's installed
+  # packages and webpack cache - without them every build starts from scratch),
+  # drop the rest so it can't fill the disk. Older Docker: --keep-storage.
+  if [ "$E" = docker ]; then
+    docker builder prune -f --max-used-space 30gb >/dev/null 2>&1 \
+      || docker builder prune -f --keep-storage 30gb >/dev/null 2>&1 || true
+  fi
   variant=$(env_get TORCH_VARIANT cpu); other=cpu
   [ "$variant" = cpu ] && other=cu130
   ctr image rm "ild-monailabel:$other" >/dev/null 2>&1 || true

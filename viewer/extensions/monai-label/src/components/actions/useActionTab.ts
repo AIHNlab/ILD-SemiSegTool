@@ -25,7 +25,7 @@ export interface ActionTabProps {
   updateView?: (...args: any[]) => any;
   setBusy?: (busy: boolean) => void;
   isBusy?: boolean;
-  // `input`: the section's radio input, so clicking an open section closes it.
+  // `input`: the section's checkbox - checked = it was just opened, unchecked = closed.
   onSelectActionTab: (name: string, input?: HTMLInputElement) => void;
   onOptionsConfig?: () => any;
   getActiveViewportInfo?: () => any;
@@ -41,7 +41,7 @@ export interface ActionTabProps {
 }
 
 // Shared setup every action tab needs: one notification/modal service
-// instance, a stable DOM id for its radio-tab input, "which model is
+// instance, a stable DOM id for its section checkbox, "which model is
 // actually selected" resolution, and the live per-class color/segment-index
 // registry (segmentInfo) kept fresh via cornerstone3D's SEGMENTATION_MODIFIED
 // event. Previously this all lived on a shared BaseTab class every tab

@@ -363,3 +363,96 @@ limitations under the License.
   opacity: 1;
   color: #ff6b6b;
 }
+
+/* Header icon that is switched on (the 3D opacity box is open). */
+.monaiLabelPanel .headerIconActive {
+  background: rgba(0, 164, 217, 0.35);
+}
+
+/* 3D opacity box: one compact row per class - name, slim slider, value. */
+.monaiLabelPanel .surfaceOpacity {
+  margin: 4px 0 6px;
+  padding: 4px 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.monaiLabelPanel .surfaceOpacityEmpty {
+  color: #9ab;
+}
+.monaiLabelPanel .surfaceOpacityRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+}
+.monaiLabelPanel .surfaceOpacityAll {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 2px;
+  color: #9ccff0;
+}
+.monaiLabelPanel .surfaceOpacityName {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.monaiLabelPanel .surfaceOpacityName .segColor {
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+.monaiLabelPanel .surfaceOpacityValue {
+  flex-shrink: 0;
+  width: 34px;
+  text-align: right;
+  font-family: monospace;
+  color: #fff;
+}
+.monaiLabelPanel .surfaceOpacityRow input[type='range'] {
+  flex: 0 0 90px;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(to right, #00a4d9 var(--pct, 100%), rgba(255, 255, 255, 0.2) var(--pct, 100%));
+  outline: none;
+  cursor: pointer;
+}
+.monaiLabelPanel .surfaceOpacityRow input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid #00a4d9;
+  cursor: pointer;
+}
+.monaiLabelPanel .surfaceOpacityRow input[type='range']::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid #00a4d9;
+  cursor: pointer;
+}
+.monaiLabelPanel .surfaceOpacityRow input[type='range']::-moz-range-track {
+  height: 3px;
+  background: transparent;
+}
+.monaiLabelPanel .surfaceOpacityGroup {
+  margin-top: 3px;
+  color: #9ccff0;
+  font-weight: 600;
+}
+.monaiLabelPanel .surfaceOpacityClass .surfaceOpacityName {
+  padding-left: 8px;
+}

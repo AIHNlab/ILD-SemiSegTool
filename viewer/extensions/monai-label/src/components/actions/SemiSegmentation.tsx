@@ -1102,7 +1102,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
   return (
     <div className="tab">
       <input
-        type="radio"
+        type="checkbox"
         name="rd"
         id={tabId}
         className="tab-switch"

@@ -80,7 +80,7 @@ const AirwaySplit = forwardRef<any, AirwaySplitProps>((props, ref) => {
   return (
     <div className="tab">
       <input
-        type="radio"
+        type="checkbox"
         name="rd"
         id={tabId}
         className="tab-switch"

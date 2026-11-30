@@ -30,7 +30,7 @@ import { cache } from '@cornerstonejs/core';
 import * as cornerstone from '@cornerstonejs/core';
 import SegmentationReader from '../utils/SegmentationReader';
 import { compressIfSupported, decodeLabelmap, encodeLabelmap, isRle } from '../utils/labelmapRle';
-import { copyLabelmap, notifyModified, removeSurfaceActors, sliceArrays, writeLabelmap } from '../utils/labelmapAccess';
+import { copyLabelmap, notifyModified, presentSegmentValues, removeSurfaceActors, sliceArrays, surfaceActorCount, writeLabelmap } from '../utils/labelmapAccess';
 import annotationHistory from '../utils/AnnotationHistory';
 import { currentSegmentsInfo } from '../utils/SegUtils';
 import SettingsTable from './SettingsTable';
@@ -38,6 +38,17 @@ import * as cornerstoneTools from '@cornerstonejs/tools';
 import optionsInputDialog from './OptionsInputDialog';
 import saveSegmentationDialog from './SaveSegmentationDialog';
 import loadSegmentationDialog, { SavedSegmentation } from './LoadSegmentationDialog';
+import SurfaceOpacity from './SurfaceOpacity';
+
+// Feather-style "box" icon - the 3D opacity box.
+const CubeIcon = () => (
+  <svg viewBox="0 0 24 24" width="20px" height="20px" fill="none" stroke="currentColor"
+    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+    <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+    <line x1="12" y1="22.08" x2="12" y2="12" />
+  </svg>
+);
 
 const SaveIcon = () => (
   <svg
@@ -128,6 +139,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       // Each tab's calculated results (its table), by tab name - stored with
       // a saved segmentation and restored when that save is loaded.
       results: {},
+      showOpacity: false, // the 3D opacity box (header cube icon)
     };
   }
 
@@ -336,6 +348,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
     const { segmentationService } = this.props.servicesManager.services;
     if (segmentationService.getSegmentation('1')) {
       await this.restoreSegmentationOnViewports(); // e.g. after the 3D layout
+      await this.ensureLabelmapVolume();
       return;
     }
     if (!this.segmentationsSpec) {
@@ -356,8 +369,13 @@ export default class MonaiLabelPanel extends Component<any, any> {
           // it exists would silently drop it, so wait for it.
           const deadline = Date.now() + 20000;
           while (!this.labelmapVolume() && Date.now() < deadline) {
+            if (!this.has2DViewport()) {
+              break; // only a 3D view: no one else will build it
+            }
             await new Promise((resolve) => setTimeout(resolve, 100));
           }
+          await this.ensureLabelmapVolume();
+          await this.restoreSegmentationOnViewports(); // e.g. the 3D view's surfaces
           const applyColors = () => {
             const { viewport } = this.getActiveViewportInfo();
             const segments = segmentations[0].config.segments;
@@ -562,6 +580,66 @@ export default class MonaiLabelPanel extends Component<any, any> {
     }
   };
 
+  // With a 3D view open, its surfaces are built after a load (in a worker,
+  // class by class - seconds to a minute). Shows a loading message until
+  // they're drawn: some surface is there and no new one came for 2 s (at most
+  // 2 min). Nothing to wait for without a 3D view.
+  waitFor3DSurfaces = async (toast) => {
+    const has3D = () => surfaceActorCount() >= 0;
+    if (!has3D()) {
+      return;
+    }
+    const id = toast.id || `surfaces-${Date.now()}`;
+    this.notification.show({ ...toast, id, message: 'Building the 3D view...', type: 'loading' });
+    const deadline = Date.now() + 120000;
+    let last = -1;
+    let stableSince = Date.now();
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const count = surfaceActorCount();
+      if (count !== last) {
+        last = count;
+        stableSince = Date.now();
+      } else if (count > 0 && Date.now() - stableSince >= 2000) {
+        break;
+      }
+    }
+    if (!toast.id) {
+      this.notification.hide(id);
+    }
+  };
+
+  // Is a 2D (non-3D) viewport showing images? Only those make OHIF build the
+  // labelmap volume.
+  has2DViewport = () => {
+    const { viewportGridService, cornerstoneViewportService } = this.props.servicesManager.services;
+    return Array.from(viewportGridService.getState().viewports.keys()).some((id: string) => {
+      const viewport = cornerstoneViewportService.getCornerstoneViewport(id);
+      return viewport && viewport.type !== 'volume3d';
+    });
+  };
+
+  // The labelmap VOLUME the panel reads and writes is built by OHIF only when
+  // the segmentation is shown on a 2D volume viewport; on a 3D view it only
+  // gets a surface (SegmentationService.handleVolumeViewportCase). So with
+  // only the 3D view open, loading a save (or any result) had nowhere to go.
+  // Build it from the per-slice labelmap then - it shares those slices, so a
+  // 2D view opened later shows the same data.
+  ensureLabelmapVolume = async () => {
+    if (this.labelmapVolume()) {
+      return;
+    }
+    const segmentation = cornerstoneTools.segmentation.state.getSegmentation('1') as any;
+    if (!segmentation?.representationData?.Labelmap?.imageIds?.length) {
+      return;
+    }
+    try {
+      await cornerstoneTools.segmentation.helpers.convertStackToVolumeLabelmap({ segmentationId: '1' });
+    } catch (e) {
+      console.warn('Could not build the labelmap volume', e);
+    }
+  };
+
   // The labelmap volume, or null if it doesn't exist yet (see
   // ensureSegmentation) - segmentationService.getLabelmapVolume throws then.
   labelmapVolume = () => {
@@ -569,31 +647,20 @@ export default class MonaiLabelPanel extends Component<any, any> {
     return segmentationService.getSegmentation('1') ? segmentationService.getLabelmapVolume('1') : null;
   };
 
-  // The sidebar sections are a radio-button accordion (one open at a time).
-  // A radio can't be unchecked by clicking it again, so clicking the open
-  // section's header closes it here.
+  // The sidebar sections are checkboxes: any number can be open at once, and
+  // clicking a section's header opens or closes just that one. Opening a
+  // section "enters" it (e.g. Annotation Tools switches its drawing tool on),
+  // closing it "leaves" it. state.action is the last opened section.
   onSelectActionTab = (name, input?: HTMLInputElement) => {
-    if (input && name === this.state.action) {
-      input.checked = false;
-      this.actions[name]?.current?.onLeaveActionTab();
-      this.setState({ action: null });
+    const tab = this.actions[name]?.current;
+    if (input && !input.checked) {
+      tab?.onLeaveActionTab();
+      if (this.state.action === name) {
+        this.setState({ action: null });
+      }
       return;
     }
-    for (const action of Object.keys(this.actions)) {
-      if (this.state.action === action) {
-        if (this.actions[action].current) {
-          this.actions[action].current.onLeaveActionTab();
-        }
-      }
-    }
-
-    for (const action of Object.keys(this.actions)) {
-      if (name === action) {
-        if (this.actions[action].current) {
-          this.actions[action].current.onEnterActionTab();
-        }
-      }
-    }
+    tab?.onEnterActionTab();
     this.setState({ action: name });
   };
 
@@ -1010,14 +1077,33 @@ export default class MonaiLabelPanel extends Component<any, any> {
       }
       for (const viewportId of viewportIds) {
         const viewport = cornerstoneViewportService.getCornerstoneViewport(viewportId);
-        if (!viewport || viewport.type === 'volume3d') {
-          continue; // not rendered yet, or 3D (shows surfaces, added by OHIF)
+        if (!viewport) {
+          continue; // not rendered yet
         }
         if (viewport.getFrameOfReferenceUID?.() !== frameOfReference) {
           continue; // a different scan
         }
         const types = (segmentationService.getSegmentationRepresentations(viewportId, { segmentationId: '1' }) || [])
           .map((r) => r.type);
+        if (viewport.type === 'volume3d') {
+          // A 3D view can only draw surfaces. When the segmentation is first
+          // created with only the 3D view open, OHIF gives it the labelmap
+          // representation there - nothing is drawn. Swap it for the surface.
+          if (types.includes(Enums.SegmentationRepresentations.Labelmap)) {
+            segmentationService.removeSegmentationRepresentations(viewportId, {
+              segmentationId: '1',
+              type: Enums.SegmentationRepresentations.Labelmap,
+            });
+          }
+          if (!types.includes(Enums.SegmentationRepresentations.Surface)) {
+            await segmentationService.addSegmentationRepresentation(viewportId, {
+              segmentationId: '1',
+              type: Enums.SegmentationRepresentations.Surface,
+            });
+            console.info(`Segmentation shown as 3D surfaces on viewport ${viewportId}`);
+          }
+          continue;
+        }
         // Back from the 3D layout, OHIF puts the 3D surface representation on
         // the 2D viewports (same saved presentation) - which they can't show.
         // Swap it for the labelmap.
@@ -1195,6 +1281,22 @@ export default class MonaiLabelPanel extends Component<any, any> {
           },
         }
       );
+      // The saves' result tables (Fissure Analysis, Airway Split, ...): each
+      // tab's from the save on top if it has one, else from the newest save
+      // that has one.
+      const byPriority = [
+        ...(onTop ? [onTop] : []),
+        ...[...saves].sort((a, b) => (b.savedAt?.getTime() ?? 0) - (a.savedAt?.getTime() ?? 0)),
+      ];
+      const results = {};
+      for (const save of byPriority) {
+        for (const [tab, value] of Object.entries(save.results || {})) {
+          if (results[tab] == null && value != null) {
+            results[tab] = value;
+          }
+        }
+      }
+      this.setState({ results });
     } catch (err) {
       this.notification.hide(nid);
       this.notification.show({
@@ -1394,7 +1496,28 @@ export default class MonaiLabelPanel extends Component<any, any> {
     }
 
     const { segmentationService } = this.props.servicesManager.services;
+    const dbg = (step, extra = {}) => {
+      const seg = cornerstoneTools.segmentation.state.getSegmentation('1') as any;
+      const { viewportGridService, cornerstoneViewportService } = this.props.servicesManager.services;
+      const vps = Array.from(viewportGridService.getState().viewports.keys()).map((id: string) => {
+        const vp = cornerstoneViewportService.getCornerstoneViewport(id) as any;
+        const reps = (segmentationService.getSegmentationRepresentations(id, { segmentationId: '1' }) || []).map((r) => r.type);
+        return `${id}:${vp?.type}:[${reps}]:actors=${vp?.getActors?.()?.length}`;
+      });
+      console.error('[ild-debug load3d]', step, JSON.stringify({
+        segExists: !!seg,
+        labelmapImageIds: seg?.representationData?.Labelmap?.imageIds?.length,
+        volumeId: seg?.representationData?.Labelmap?.volumeId,
+        volume: !!this.labelmapVolume(),
+        surfaceGeometries: seg?.representationData?.Surface?.geometryIds?.size,
+        has2D: this.has2DViewport(),
+        vps,
+        ...extra,
+      }));
+    };
+    dbg('before ensureSegmentation');
     await this.ensureSegmentation();
+    dbg('after ensureSegmentation');
     const volumeLoadObject = this.labelmapVolume();
     const { displaySet } = this.getActiveViewportInfo();
     const sizes = loaded.sizes;
@@ -1464,6 +1587,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
     // resetBaseline's own comment for why undo shouldn't be able to step
     // back past it to whatever segmentation existed before.
     annotationHistory.installState(() => writeLabelmap(volumeLoadObject, remapped), remapped);
+    dbg('after write', { written: remapped.reduce((n, v) => n + (v ? 1 : 0), 0), present: Array.from(presentSegmentValues(volumeLoadObject) || []).map((v, i) => (v ? i : 0)).filter(Boolean) });
+    setTimeout(() => dbg('2 s after write'), 2000);
+    setTimeout(() => dbg('8 s after write'), 8000);
     // A class picked in Annotation Tools for the previous segmentation
     // doesn't carry over to this one.
     this.actions['semisegmentation']?.current?.onSegmentationReplaced?.();
@@ -1475,6 +1601,8 @@ export default class MonaiLabelPanel extends Component<any, any> {
       // the model that originally produced it.
       this.lastUsedModel = keys.model;
     }
+
+    await this.waitFor3DSurfaces(toast);
 
     // A file from the computer is stored on the server too, so it shows up
     // in the Load list and Regional Stats can use it.
@@ -1548,6 +1676,25 @@ export default class MonaiLabelPanel extends Component<any, any> {
             >
               <LoadIcon />
             </a>
+            <a
+              href="#"
+              onClick={(e) => {
+                e.preventDefault();
+                this.setState({ showOpacity: !this.state.showOpacity });
+              }}
+              title="3D view: opacity of each class"
+              aria-label="3D opacity"
+              className={`headerIconLink${this.state.showOpacity ? ' headerIconActive' : ''}`}
+            >
+              <CubeIcon />
+            </a>
+            {this.state.showOpacity && (
+              <SurfaceOpacity
+                segmentationService={this.props.servicesManager.services.segmentationService}
+                labelmapVolume={this.labelmapVolume}
+                modelLabelNames={this.state.info?.modelLabelNames || {}}
+              />
+            )}
             <hr className="separator" />
             {this.state.mergedLayers && (
               <div className="mergedLayers">

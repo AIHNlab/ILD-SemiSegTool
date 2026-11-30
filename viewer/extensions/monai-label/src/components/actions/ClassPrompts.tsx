@@ -226,7 +226,7 @@ const ClassPrompts = forwardRef<any, ActionTabProps>((props, ref) => {
   return (
     <div className="tab" style={{ display: display }}>
       <input
-        type="radio"
+        type="checkbox"
         name="rd"
         id={tabId}
         className="tab-switch"

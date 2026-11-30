@@ -7,7 +7,6 @@
 import React, { forwardRef, useImperativeHandle, useState } from 'react';
 import { useActionTab, ActionTabProps } from './useActionTab';
 import { getLabelColor } from '../../utils/GenericUtils';
-import { getSurfaceOpacity, setSurfaceOpacity } from '../../utils/labelmapAccess';
 import './BaseTab.css';
 import './Preprocessing.css';
 import './AirwaySplit.css';
@@ -161,11 +160,6 @@ const FissureAnalysis = forwardRef<any, FissureAnalysisProps>((props, ref) => {
   const setResult = (value: any) => props.onResult?.(value);
   const [isotropic, setIsotropic] = useState(true);
   const [details, setDetails] = useState(false);
-  const [opacity, setOpacity] = useState(() => Math.round(getSurfaceOpacity() * 100));
-  const onOpacity = (value: number) => {
-    setOpacity(value);
-    setSurfaceOpacity(value / 100);
-  };
 
   useImperativeHandle(ref, () => ({
     onEnterActionTab: () => {},
@@ -185,7 +179,7 @@ const FissureAnalysis = forwardRef<any, FissureAnalysisProps>((props, ref) => {
   return (
     <div className="tab">
       <input
-        type="radio"
+        type="checkbox"
         name="rd"
         id={tabId}
         className="tab-switch"
@@ -214,22 +208,6 @@ const FissureAnalysis = forwardRef<any, FissureAnalysisProps>((props, ref) => {
           {isBusy ? <span className="airwaySplitSpinner" /> : <AnalyseIcon />}
           <span>{isBusy ? 'Analysing…' : 'Analyse Fissures'}</span>
         </button>
-        <div
-          className="brushSizeRow"
-          title="3D view: makes the lobes (and other classes) see-through; the fissures stay solid"
-        >
-          <span className="brushSizeLabel">3D Lobe Opacity</span>
-          <input
-            type="range"
-            min={5}
-            max={100}
-            step={5}
-            value={opacity}
-            onChange={(e) => onOpacity(Number(e.target.value))}
-            style={{ '--pct': `${((opacity - 5) / 95) * 100}%` } as React.CSSProperties}
-          />
-          <span className="brushSizeValue">{opacity}%</span>
-        </div>
         <div className="optionsTableContainer">
           <hr />
           <p>Classes:</p>
