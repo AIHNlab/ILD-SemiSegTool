@@ -48,8 +48,16 @@ limitations under the License.
   width: 100%;
   /*color: #fff;*/
   overflow: hidden;
+  /* Holds the section's hidden checkbox (below) inside the section. Without
+     it the checkbox was placed relative to the whole viewer layout and didn't
+     scroll with the list; clicking a header focuses it, and the browser then
+     scrolled the (overflow: hidden) viewer layout to show it - shifting the
+     whole viewer up with a black band at the bottom. */
+  position: relative;
 }
 .monaiLabelPanel .tab-switch {
+  top: 0;
+  left: 0;
   position: absolute;
   opacity: 0;
   z-index: -1;
