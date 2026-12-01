@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ILD SemiSeg Tool - Create account</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px;
+      background: #090c29; color: #e5e7eb;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    main { width: 100%; max-width: 360px; background: #0d1340; border: 1px solid #1f2a6b; border-radius: 10px; padding: 28px; }
+    h1 { margin: 0 0 4px; font-size: 20px; color: #5acce6; }
+    p.sub { margin: 0 0 22px; color: #9ca3af; font-size: 13px; }
+    label { display: block; margin: 14px 0 6px; font-size: 13px; color: #cbd5e1; }
+    input {
+      width: 100%; padding: 10px 12px; border-radius: 6px; border: 1px solid #2b3a8c;
+      background: #060820; color: #fff; font-size: 15px;
+    }
+    input:focus { outline: 2px solid #5acce6; outline-offset: 1px; }
+    button {
+      width: 100%; margin-top: 22px; padding: 11px; border: 0; border-radius: 6px;
+      background: #5acce6; color: #04102b; font-weight: 600; font-size: 15px; cursor: pointer;
+    }
+    button:hover { background: #7ad8ee; }
+    .alt { margin: 18px 0 0; font-size: 13px; color: #9ca3af; text-align: center; }
+    .alt a { color: #5acce6; }
+    .hint { margin: 5px 0 0; font-size: 12px; color: #9ca3af; min-height: 1em; }
+    .hint.bad { color: #fca5a5; }
+    .hint.good { color: #86efac; }
+    input.bad { border-color: #ef4444; }
+    .error { margin: 16px 0 0; padding: 9px 12px; border-radius: 6px; background: #4c1020; color: #fecaca; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Create an account</h1>
+    <p class="sub">With the invite code from your team.</p>
+    <form id="form" method="post" action="/signup" style="{{form_style}}" novalidate>
+      <label for="username">Username</label>
+      <input id="username" name="username" value="{{username}}" autocomplete="username" autocapitalize="none" autofocus>
+      <p class="hint" id="username-hint">Lowercase letters, digits, - or _ (up to 32), starting with a letter or digit.</p>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="new-password">
+      <p class="hint" id="password-hint">At least {{min}} characters.</p>
+      <label for="password2">Repeat password</label>
+      <input id="password2" name="password2" type="password" autocomplete="new-password">
+      <p class="hint" id="password2-hint"></p>
+      <label for="code">Invite code</label>
+      <input id="code" name="code" value="{{code}}" autocomplete="off" autocapitalize="none">
+      <p class="hint" id="code-hint"></p>
+      <button type="submit">Create account</button>
+      <p class="error" id="summary" style="display:none"></p>
+    </form>
+    {{error}}
+    <p class="alt"><a href="/login">Back to sign in</a></p>
+  </main>
+  <script>
+    // Checks each field as it's typed and says what's wrong (the server checks
+    // the same again). Usernames are lowercase: capitals are converted.
+    var MIN = {{min}};
+    var $ = function (id) { return document.getElementById(id); };
+    var touched = {};
+    function show(id, problem, okText, defaultText) {
+      var input = $(id), hint = $(id + '-hint');
+      var showProblem = problem && touched[id];
+      input.classList.toggle('bad', !!showProblem);
+      hint.className = 'hint' + (showProblem ? ' bad' : !problem && input.value ? ' good' : '');
+      hint.textContent = showProblem ? problem : !problem && input.value ? okText : defaultText;
+      return !problem;
+    }
+    function check() {
+      var u = $('username');
+      var note = '';
+      if (/[A-Z]/.test(u.value)) {
+        var pos = u.selectionStart;
+        u.value = u.value.toLowerCase();
+        u.setSelectionRange(pos, pos);
+        note = ' (capitals are made lowercase)';
+      }
+      var name = u.value.trim(), p1 = $('password').value, p2 = $('password2').value;
+      var nameProblem = !name ? 'Enter a username.'
+        : name.length > 32 ? 'At most 32 characters.'
+        : !/^[a-z0-9]/.test(name) ? 'Start with a letter or digit.'
+        : /[^a-z0-9_-]/.test(name) ? 'Only letters, digits, - and _ (no spaces or other characters).'
+        : '';
+      var ok = [
+        show('username', nameProblem, 'Username OK' + note, 'Lowercase letters, digits, - or _ (up to 32), starting with a letter or digit.' + note),
+        show('password', p1.length < MIN ? 'At least ' + MIN + ' characters (' + p1.length + ' so far).' : '', 'Password OK', 'At least ' + MIN + ' characters.'),
+        show('password2', !p2 ? 'Repeat the password.' : p1 !== p2 ? "The two passwords don't match." : '', 'Passwords match', ''),
+        show('code', !$('code').value.trim() ? 'Enter the invite code from your team.' : '', '', ''),
+      ];
+      var allOk = ok.every(Boolean);
+      if (allOk) { $('summary').style.display = 'none'; }
+      return allOk;
+    }
+    ['username', 'password', 'password2', 'code'].forEach(function (id) {
+      $(id).addEventListener('input', function () { touched[id] = true; check(); });
+      $(id).addEventListener('blur', function () { touched[id] = !!$(id).value || touched[id]; check(); });
+    });
+    function summary(text) {
+      $('summary').textContent = text;
+      $('summary').style.display = text ? 'block' : 'none';
+    }
+    var sending = false;
+    $('form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      ['username', 'password', 'password2', 'code'].forEach(function (id) { touched[id] = true; });
+      if (!check()) {
+        summary('Please fix the fields marked in red.');
+        return;
+      }
+      if (sending) { return; }
+      sending = true;
+      // Sent in the background: a refusal (e.g. a wrong invite code) is shown
+      // here and everything typed stays in the fields.
+      fetch('/signup', {
+        method: 'POST',
+        body: new URLSearchParams(new FormData($('form'))),
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+      })
+        .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+        .then(function (res) {
+          if (res.ok) { location.href = res.data.next || '/signup/ready'; return; }
+          summary(res.data.error || 'Could not create the account.');
+          var field = res.data.field && $(res.data.field);
+          if (field) {
+            field.classList.add('bad');
+            $(res.data.field + '-hint').className = 'hint bad';
+            $(res.data.field + '-hint').textContent = res.data.error;
+            field.focus();
+          }
+        })
+        .catch(function () { summary('Could not reach the server, try again.'); })
+        .then(function () { sending = false; });
+    });
+    check();
+  </script>
+</body>
+</html>

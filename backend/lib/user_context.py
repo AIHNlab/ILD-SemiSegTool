@@ -19,6 +19,8 @@ import logging
 import re
 import time
 
+from lib import user_logs
+
 logger = logging.getLogger("ild.requests")
 
 current_user: contextvars.ContextVar = contextvars.ContextVar("current_user", default=None)
@@ -261,6 +263,7 @@ async def _reject(send):
 
 def wrap(inner):
     async def app(scope, receive, send):
+        user_logs.install(current_user.get)  # logs/<user>/<day>.log (see lib/user_logs.py)
         if scope["type"] != "http":  # lifespan/websocket: pass through untouched
             await inner(scope, receive, send)
             return
@@ -312,6 +315,7 @@ def wrap(inner):
 def _load():
     from monailabel.app import app as monailabel_app
 
+    user_logs.install(current_user.get)
     return wrap(monailabel_app)
 
 

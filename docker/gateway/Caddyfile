@@ -35,7 +35,8 @@
 		}
 	}
 
-	@login path /login /logout
+	# Login, logout and self sign-up (invite code) - reachable without a session.
+	@login path /login /logout /signup /signup/*
 	handle @login {
 		reverse_proxy login:8000
 	}

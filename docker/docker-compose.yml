@@ -38,6 +38,8 @@ services:
     logging: *logging
     environment:
       SESSION_HOURS: ${SESSION_HOURS:-12}
+      # Self sign-up at /signup with this invite code (empty = off).
+      REGISTRATION_CODE: ${REGISTRATION_CODE:-}
     volumes:
       - ${DATA_DIR:-./data}/login:/data
 
@@ -64,6 +66,8 @@ services:
     environment:
       ILD_USER_ORTHANC_URL: "http://orthanc-{user}:8042/dicom-web"
       ILD_USER_CACHE_DIR: /data/users
+      # Per-user daily logs (data/monailabel/logs/<user>/<day>.log): days kept.
+      ILD_LOG_DAYS: ${LOG_DAYS:-90}
       MONAI_LABEL_DICOMWEB_CACHE_PATH: /data/default
       # Keep backend/lib loaded once: by default MONAI Label re-imports it while
       # loading the app, which would split lib.user_context (the logged-in user) in two.

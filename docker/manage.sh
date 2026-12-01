@@ -546,6 +546,36 @@ show_url() {
 }
 
 # Writes one Orthanc service per account into users.generated.yml.
+# A user's study folder. Under Docker, data/orthanc/ is root-owned (written by
+# the containers or by restore), so create it from a container when we can't.
+make_study_dir() {
+  local d; d=$(data_dir)
+  mkdir -p "$d/orthanc/$1" 2>/dev/null \
+    || MSYS_NO_PATHCONV=1 ctr run --rm -v "$(abs_path "$d/orthanc"):/o" $ALPINE mkdir -p "/o/$1" \
+    || die "could not create $d/orthanc/$1"
+}
+
+# Self sign-up (REGISTRATION_CODE in .env): a cron job runs `sync-users` every
+# minute, which starts the study storage (own Orthanc) of new accounts. Added
+# by `up` while a code is set, removed when it's empty.
+signup_cron() {
+  local tag current line
+  tag="# ild-semiseg sync-users $(pwd)"
+  if ! command -v crontab >/dev/null 2>&1; then
+    [ -z "$(env_get REGISTRATION_CODE)" ] \
+      || echo "Note: no cron here - after people sign up, run ./manage.sh sync-users (their storage starts then)."
+    return 0
+  fi
+  current=$(crontab -l 2>/dev/null | grep -vF "$tag" || true)
+  if [ -n "$(env_get REGISTRATION_CODE)" ]; then
+    line="* * * * * cd '$(pwd)' && PATH='$PATH' XDG_RUNTIME_DIR=/run/user/$(id -u) ./manage.sh sync-users >/dev/null 2>&1 $tag"
+    printf '%s\n%s\n' "$current" "$line" | sed '/^$/d' | crontab - \
+      && echo "Self sign-up is on (/signup, invite code in .env); new accounts get their storage within a minute."
+  elif crontab -l 2>/dev/null | grep -qF "$tag"; then
+    printf '%s\n' "$current" | sed '/^$/d' | crontab -
+  fi
+}
+
 generate_users() {
   local users u  # u local: callers (add-user, remove-user) keep their own $u
   users=$(login_cli list | awk '{print $1}' | tr -d '\r')
@@ -614,6 +644,7 @@ case "$cmd" in
     ctr image inspect ild-gateway:latest >/dev/null 2>&1 || need_buildkit  # first start builds it
     resolve_gpu; generate_users; compose up -d --remove-orphans
     podman_boot
+    signup_cron
     clean_up
     compose ps
     show_url
@@ -691,12 +722,7 @@ case "$cmd" in
     need_env; u=${1:?usage: add-user NAME [--admin]}
     login_cli add-user "$@"
     generate_users
-    # The study folder: under Docker, data/orthanc/ is root-owned (written by the
-    # containers or by restore), so create it from a container when we can't.
-    d=$(data_dir)
-    mkdir -p "$d/orthanc/$u" 2>/dev/null \
-      || MSYS_NO_PATHCONV=1 ctr run --rm -v "$(abs_path "$d/orthanc"):/o" $ALPINE mkdir -p "/o/$u" \
-      || die "could not create $d/orthanc/$u"
+    make_study_dir "$u"
     compose up -d "orthanc-$u"
     echo "User '$u' can now log in."
     ;;
@@ -712,6 +738,27 @@ case "$cmd" in
     ;;
   list-users)
     need_env; login_cli list
+    ;;
+  sync-users)
+    # Starts the study storage of accounts that don't have it yet (made by
+    # self sign-up). Run every minute by cron while sign-up is on; does
+    # nothing (in about a second) when there's no new account.
+    need_env
+    exec 9>"/tmp/ild-semiseg-sync-users-$(id -u).lock"
+    command -v flock >/dev/null 2>&1 && { flock -n 9 || exit 0; }  # the previous run is still busy
+    users=$(compose exec -T login python app.py list 2>/dev/null | awk '{print $1}' | tr -d '\r' || true)
+    [ -n "$users" ] || users=$(login_cli list | awk '{print $1}' | tr -d '\r')
+    missing=""
+    for u in $users; do
+      grep -q "^  orthanc-$u:" users.generated.yml 2>/dev/null || missing="$missing $u"
+    done
+    [ -n "$missing" ] || exit 0
+    generate_users
+    for u in $missing; do
+      make_study_dir "$u"
+      compose up -d "orthanc-$u"
+      echo "$(date '+%F %T') study storage started for new account '$u'"
+    done
     ;;
   backup)
     need_env; d=$(data_dir); mkdir -p backups; name="ild-backup-$(date +%Y%m%d-%H%M).tar.gz"
@@ -776,6 +823,8 @@ Users
   add-user NAME [--admin]   create a login + that user's own study store
   passwd NAME               change a password (logs them out on all devices)
   remove-user NAME          remove a login (their studies stay on disk)
+  sync-users                start the study storage of new self-signed-up accounts
+                            (run every minute by cron while REGISTRATION_CODE is set)
   list-users                show all accounts
 
 Monitoring

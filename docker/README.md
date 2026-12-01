@@ -126,7 +126,9 @@ converted copy of every scan anyone opened, ~0.5 GB each - not used for
 `CACHE_DAYS` days (default 14; re-downloaded from the user's Orthanc in 10-20 s
 when opened again), untagged images left by rebuilds, stopped containers, and
 the CPU/GPU variant of the AI image not in use. Container logs are capped at
-50 MB each. Accounts, studies and saved segmentations are never touched.
+50 MB each. The AI backend also logs per user and day, to
+`data/monailabel/logs/<user>/<YYYY-MM-DD>.log` (lines of no user, e.g. startup:
+`_system/`); those are kept `LOG_DAYS` days (default 90). Accounts, studies and saved segmentations are never touched.
 
 Moving an existing Docker install to Podman: `./manage.sh down`, then
 `docker save ild-monailabel:cu130 ild-gateway ild-login | podman load` (or
