@@ -241,6 +241,69 @@ async def _fissure_analysis(scope, receive, send, user):
     logger.info(f"user={user} POST /fissures/analyse -> 200 in {time.monotonic() - start:.1f}s")
 
 
+async def _nifti_import(scope, receive, send, user):
+    """POST /nifti/import?name=<file name>: the body is a .nii or .nii.gz file;
+    it is converted to a DICOM CT series and stored in the user's own Orthanc
+    (lib/nifti_import.py), where the study list then shows it. Answers
+    {study_uid, series_uid, slices, patient_id}."""
+    import os
+    import tempfile
+    from urllib.parse import parse_qs
+
+    import anyio
+
+    name = (parse_qs(scope.get("query_string", b"").decode("latin-1")).get("name") or ["upload.nii"])[0]
+    start = time.monotonic()
+    tmp = tempfile.NamedTemporaryFile(prefix="nifti-", delete=False)
+    path = tmp.name
+    try:
+        first = b""
+        while True:
+            message = await receive()
+            chunk = message.get("body", b"")
+            if len(first) < 2:
+                first += chunk[:2]
+            await anyio.to_thread.run_sync(tmp.write, chunk)
+            if not message.get("more_body"):
+                break
+        tmp.close()
+        # SimpleITK picks its reader by the file name: gzip -> .nii.gz.
+        named = tmp.name + (".nii.gz" if first[:2] == b"\x1f\x8b" else ".nii")
+        os.rename(tmp.name, named)
+        path = named
+
+        def work():
+            from lib import nifti_import
+
+            orthanc = os.environ.get("ILD_USER_ORTHANC_URL", "").format(user=user)
+            if not orthanc:
+                raise RuntimeError("no per-user Orthanc configured (ILD_USER_ORTHANC_URL)")
+            files, meta = nifti_import.convert(path, name)
+            nifti_import.store(files, orthanc.rsplit("/dicom-web", 1)[0])
+            return meta
+
+        meta = await anyio.to_thread.run_sync(work)
+    except ValueError as e:  # not a usable NIfTI
+        logger.info(f"user={user} POST /nifti/import name={name} -> 422: {e}")
+        await _json(send, 422, {"detail": str(e)})
+        return
+    except Exception as e:
+        logger.exception(f"user={user} POST /nifti/import name={name} failed")
+        await _json(send, 500, {"detail": f"NIfTI import failed: {e}"})
+        return
+    finally:
+        tmp.close()
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    await _json(send, 200, meta)
+    logger.info(
+        f"user={user} POST /nifti/import name={name} -> 200: {meta['slices']} slices "
+        f"in {time.monotonic() - start:.1f}s"
+    )
+
+
 async def _client_log(receive, send, user):
     """POST /client-log: the viewer reports its browser's capabilities and any
     errors (see docker/gateway/app-config.js), so problems on a user's own
@@ -279,6 +342,9 @@ def wrap(inner):
             return
         if scope["path"] == "/client-log" and scope["method"] == "POST":
             await _client_log(receive, send, user)
+            return
+        if scope["path"] == "/nifti/import" and scope["method"] == "POST":
+            await _nifti_import(scope, receive, send, user)
             return
         if scope["path"] == "/fissures/analyse" and scope["method"] == "POST":
             await _fissure_analysis(scope, receive, send, user)

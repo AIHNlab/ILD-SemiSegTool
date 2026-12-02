@@ -34,6 +34,20 @@ export class UploadRejection {
   }
 }
 
+// NIfTI scans (.nii / .nii.gz) are sent to the AI server instead, which
+// converts them to a DICOM CT series and stores it in the user's own Orthanc
+// (backend/lib/nifti_import.py) - the study list then shows it like any other.
+const NIFTI_NAME = /\.nii(\.gz)?$/i;
+
+export function isNifti(file: File): boolean {
+  return NIFTI_NAME.test(file?.name || '');
+}
+
+function niftiImportUrl(fileName: string): string {
+  const base = (window as any).config?.monaiLabelServerUrl || '/monai/';
+  return `${base.replace(/\/?$/, '/')}nifti/import?name=${encodeURIComponent(fileName)}`;
+}
+
 export default class DicomFileUploader extends PubSubService {
   private _file;
   private _fileId;
@@ -46,7 +60,7 @@ export default class DicomFileUploader extends PubSubService {
   constructor(file, dataSource) {
     super(EVENTS);
     this._file = file;
-    this._fileId = dicomImageLoader.wadouri.fileManager.add(file);
+    this._fileId = isNifti(file) ? `nifti:${file.name}:${Math.random()}` : dicomImageLoader.wadouri.fileManager.add(file);
     this._dataSource = dataSource;
   }
 
@@ -77,6 +91,10 @@ export default class DicomFileUploader extends PubSubService {
   async load(): Promise<void> {
     if (this._loadPromise) {
       // Already started loading, return the load promise.
+      return this._loadPromise;
+    }
+    if (isNifti(this._file)) {
+      this._loadPromise = this._loadNifti();
       return this._loadPromise;
     }
 
@@ -146,6 +164,52 @@ export default class DicomFileUploader extends PubSubService {
     });
 
     return this._loadPromise;
+  }
+
+  // Upload counts for 0-90%; the server's conversion is the last 10%.
+  private _loadNifti(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      const setPercent = (percent: number) => {
+        this._status = UploadStatus.InProgress;
+        this._percentComplete = percent;
+        this._broadcastEvent(EVENTS.PROGRESS, { fileId: this._fileId, percentComplete: percent });
+      };
+      this._addRequestCallbacks(request, {
+        progress: evt => evt.lengthComputable && setPercent(Math.round((90 * evt.loaded) / evt.total)),
+        load: () => setPercent(90),
+      });
+      const abort = () => request.abort();
+      this._abortController.signal.addEventListener('abort', abort);
+      request.addEventListener('loadend', () => this._abortController.signal.removeEventListener('abort', abort));
+
+      request.addEventListener('load', () => {
+        if (request.status >= 200 && request.status < 300) {
+          this._percentComplete = 100;
+          this._broadcastEvent(EVENTS.PROGRESS, { fileId: this._fileId, percentComplete: 100 });
+          this._status = UploadStatus.Success;
+          resolve();
+          return;
+        }
+        let message = `NIfTI conversion failed (${request.status}).`;
+        try {
+          message = JSON.parse(request.responseText).detail || message;
+        } catch (e) {
+          // not JSON: keep the generic message
+        }
+        this._reject(reject, new UploadRejection(UploadStatus.Failed, message));
+      });
+      request.addEventListener('error', () =>
+        this._reject(reject, new UploadRejection(UploadStatus.Failed, 'The request failed.'))
+      );
+      request.addEventListener('abort', () =>
+        this._reject(reject, new UploadRejection(UploadStatus.Cancelled, 'Cancelled'))
+      );
+
+      request.open('POST', niftiImportUrl(this._file.name));
+      request.setRequestHeader('Content-Type', 'application/octet-stream');
+      request.send(this._file);
+    });
   }
 
   private _isRejected(): boolean {

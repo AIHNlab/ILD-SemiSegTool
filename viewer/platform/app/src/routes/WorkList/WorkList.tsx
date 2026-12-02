@@ -166,29 +166,33 @@ function WorkList({
   const sortedStudies = studies;
 
   if (canSort) {
-    studies.sort((s1, s2) => {
-      if (shouldUseDefaultSort) {
-        const ascendingSortModifier = -1;
-        return _sortStringDates(s1, s2, ascendingSortModifier);
-      }
+    // Ties (e.g. several uploads of the same day) are broken by study time and
+    // then UID, so the order never changes between renders.
+    studies.sort((s1, s2) => _compareStudies(s1, s2) || _tieBreak(s1, s2, sortModifier));
+  }
 
-      const s1Prop = s1[sortBy];
-      const s2Prop = s2[sortBy];
+  function _compareStudies(s1, s2) {
+    if (shouldUseDefaultSort) {
+      const ascendingSortModifier = -1;
+      return _sortStringDates(s1, s2, ascendingSortModifier);
+    }
 
-      if (typeof s1Prop === 'string' && typeof s2Prop === 'string') {
-        return s1Prop.localeCompare(s2Prop) * sortModifier;
-      } else if (typeof s1Prop === 'number' && typeof s2Prop === 'number') {
-        return (s1Prop > s2Prop ? 1 : -1) * sortModifier;
-      } else if (!s1Prop && s2Prop) {
-        return -1 * sortModifier;
-      } else if (!s2Prop && s1Prop) {
-        return 1 * sortModifier;
-      } else if (sortBy === 'studyDate') {
-        return _sortStringDates(s1, s2, sortModifier);
-      }
+    const s1Prop = s1[sortBy];
+    const s2Prop = s2[sortBy];
 
-      return 0;
-    });
+    if (typeof s1Prop === 'string' && typeof s2Prop === 'string') {
+      return s1Prop.localeCompare(s2Prop) * sortModifier;
+    } else if (typeof s1Prop === 'number' && typeof s2Prop === 'number') {
+      return s1Prop === s2Prop ? 0 : (s1Prop > s2Prop ? 1 : -1) * sortModifier;
+    } else if (!s1Prop && s2Prop) {
+      return -1 * sortModifier;
+    } else if (!s2Prop && s1Prop) {
+      return 1 * sortModifier;
+    } else if (sortBy === 'studyDate') {
+      return _sortStringDates(s1, s2, sortModifier);
+    }
+
+    return 0;
   }
 
   // ~ Rows & Studies
@@ -289,16 +293,12 @@ function WorkList({
       }
     };
 
-    // TODO: WHY WOULD YOU USE AN INDEX OF 1?!
-    // Note: expanded rows index begins at 1
-    for (let z = 0; z < expandedRows.length; z++) {
-      const expandedRowIndex = expandedRows[z] - 1;
-      // The list can be shorter than the remembered expanded rows for a
-      // moment (it is emptied while refreshing, e.g. after a delete).
-      if (!sortedStudies[expandedRowIndex]) {
+    // Expanded rows are remembered by study UID, not by position: the list
+    // can be re-sorted or refreshed (e.g. after a delete) while a row is open.
+    for (const studyInstanceUid of expandedRows) {
+      if (!sortedStudies.some(study => study.studyInstanceUid === studyInstanceUid)) {
         continue;
       }
-      const studyInstanceUid = sortedStudies[expandedRowIndex].studyInstanceUid;
 
       if (studiesWithSeriesData.includes(studyInstanceUid)) {
         continue;
@@ -319,7 +319,7 @@ function WorkList({
   const offset = resultsPerPage * rollingPageNumber;
   const offsetAndTake = offset + resultsPerPage;
   const tableDataSource = sortedStudies.map((study, key) => {
-    const rowKey = key + 1;
+    const rowKey = study.studyInstanceUid;
     const isExpanded = expandedRows.some(k => k === rowKey);
     const {
       studyInstanceUid,
@@ -756,12 +756,24 @@ function _getQueryFilterValues(params) {
   return queryFilterValues;
 }
 
+function _tieBreak(s1, s2, sortModifier) {
+  const t1 = `${s1.date || ''}${s1.time || ''}`;
+  const t2 = `${s2.date || ''}${s2.time || ''}`;
+  if (t1 !== t2) {
+    return (t1 > t2 ? 1 : -1) * sortModifier;
+  }
+  return (s1.studyInstanceUid || '').localeCompare(s2.studyInstanceUid || '');
+}
+
 function _sortStringDates(s1, s2, sortModifier) {
   // TODO: Delimiters are non-standard. Should we support them?
   const s1Date = moment(s1.date, ['YYYYMMDD', 'YYYY.MM.DD'], true);
   const s2Date = moment(s2.date, ['YYYYMMDD', 'YYYY.MM.DD'], true);
 
   if (s1Date.isValid() && s2Date.isValid()) {
+    if (s1Date.isSame(s2Date)) {
+      return 0;
+    }
     return (s1Date.toISOString() > s2Date.toISOString() ? 1 : -1) * sortModifier;
   } else if (s1Date.isValid()) {
     return sortModifier;
