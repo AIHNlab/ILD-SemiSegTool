@@ -17,7 +17,6 @@ import { Icon } from '@ohif/ui';
 import './MonaiLabelPanel.css';
 import AutoSegmentation from './actions/AutoSegmentation';
 import SemiSegmentation from './actions/SemiSegmentation';
-import ClassPrompts from './actions/ClassPrompts';
 import ActiveLearning from './actions/ActiveLearning';
 import RegionalStats from './actions/RegionalStats';
 import Preprocessing from './actions/Preprocessing';
@@ -98,7 +97,6 @@ export default class MonaiLabelPanel extends Component<any, any> {
     activelearning: any;
     segmentation: any;
     semisegmentation: any;
-    classprompts: any;
     regionalstats: any;
     preprocessing: any;
     airwaysplit: any;
@@ -108,7 +106,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
   // Tracked purely for the Save Segmentation dialog's auto-filled "Model"
   // field - whichever model most recently produced a successful Run,
   // across any tab (see onModelUsed, called from AutoSegmentation/
-  // SemiSegmentation/ClassPrompts in place of the old autosave-after-Run).
+  // SemiSegmentation in place of the old autosave-after-Run).
   lastUsedModel = '';
 
   constructor(props) {
@@ -121,7 +119,6 @@ export default class MonaiLabelPanel extends Component<any, any> {
       activelearning: React.createRef(),
       segmentation: React.createRef(),
       semisegmentation: React.createRef(),
-      classprompts: React.createRef(),
       regionalstats: React.createRef(),
       preprocessing: React.createRef(),
       airwaysplit: React.createRef(),
@@ -156,6 +153,17 @@ export default class MonaiLabelPanel extends Component<any, any> {
   };
 
   setBusy = (action, isBusy) => {
+    // Any other action (Auto-Segmentation, Airway Split, Regional Stats, ...)
+    // clears Semi-Segmentation's not-yet-run drawings when it starts, and
+    // its pending brush edit is re-based once it's done.
+    if (action !== 'semisegmentation') {
+      const semi = this.actions['semisegmentation']?.current;
+      if (isBusy) {
+        semi?.onOtherActionStarted?.();
+      } else {
+        this.pendingViewUpdate.then(() => this.actions['semisegmentation']?.current?.onOtherActionFinished?.());
+      }
+    }
     this.setState((prevState) => ({
       busyActions: { ...prevState.busyActions, [action]: isBusy },
     }));
@@ -711,7 +719,18 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.setState({ action: name });
   };
 
-  updateView = async (
+  // The last result merge still running (updateView isn't awaited by its
+  // callers) - setBusy(false) waits for it before telling Semi-Segmentation
+  // the labelmap has settled.
+  pendingViewUpdate: Promise<unknown> = Promise.resolve();
+
+  updateView = (...args) => {
+    const run = this.mergeResult(...(args as Parameters<MonaiLabelPanel['mergeResult']>));
+    this.pendingViewUpdate = Promise.all([this.pendingViewUpdate, run]).catch(() => undefined);
+    return run;
+  };
+
+  mergeResult = async (
     response,
     model_id,
     labels,
@@ -1775,30 +1794,6 @@ export default class MonaiLabelPanel extends Component<any, any> {
         )}
         {isDataReady && (
           <div className="tabs scrollbar" id="style-3">
-            <ActiveLearning
-              ref={this.actions['activelearning']}
-              tabIndex={1}
-              info={this.state.info}
-              client={this.client}
-              updateView={this.updateView}
-              setBusy={(busy: boolean) => this.setBusy('activelearning', busy)}
-              isBusy={!!this.state.busyActions['activelearning']}
-              onSelectActionTab={this.onSelectActionTab}
-              onOptionsConfig={this.onOptionsConfig}
-              getActiveViewportInfo={this.getActiveViewportInfo}
-            />
-            <Preprocessing
-              ref={this.actions['preprocessing']}
-              tabIndex={2}
-              info={this.state.info}
-              client={this.client}
-              setBusy={(busy: boolean) => this.setBusy('preprocessing', busy)}
-              isBusy={!!this.state.busyActions['preprocessing']}
-              result={this.state.results['preprocessing']}
-              onResult={(r) => this.setResult('preprocessing', r)}
-              onSelectActionTab={this.onSelectActionTab}
-              getActiveViewportInfo={this.getActiveViewportInfo}
-            />
             <AutoSegmentation
               ref={this.actions['segmentation']}
               tabIndex={3}
@@ -1811,6 +1806,19 @@ export default class MonaiLabelPanel extends Component<any, any> {
               onOptionsConfig={this.onOptionsConfig}
               getActiveViewportInfo={this.getActiveViewportInfo}
               onModelUsed={this.onModelUsed}
+            />
+            <RegionalStats
+              ref={this.actions['regionalstats']}
+              tabIndex={6}
+              info={this.state.info}
+              client={this.client}
+              setBusy={(busy: boolean) => this.setBusy('regionalstats', busy)}
+              isBusy={!!this.state.busyActions['regionalstats']}
+              result={this.state.results['regionalstats']}
+              onResult={(r) => this.setResult('regionalstats', r)}
+              onSelectActionTab={this.onSelectActionTab}
+              getActiveViewportInfo={this.getActiveViewportInfo}
+              servicesManager={this.props.servicesManager}
             />
             {this.state.info?.labels?.includes('airway') && (
             <AirwaySplit
@@ -1857,33 +1865,29 @@ export default class MonaiLabelPanel extends Component<any, any> {
               ensureSegmentation={this.ensureSegmentation}
               onModelUsed={this.onModelUsed}
             />
-            <ClassPrompts
-              ref={this.actions['classprompts']}
-              tabIndex={5}
+            <ActiveLearning
+              ref={this.actions['activelearning']}
+              tabIndex={1}
               info={this.state.info}
               client={this.client}
               updateView={this.updateView}
-              setBusy={(busy: boolean) => this.setBusy('classprompts', busy)}
-              isBusy={!!this.state.busyActions['classprompts']}
+              setBusy={(busy: boolean) => this.setBusy('activelearning', busy)}
+              isBusy={!!this.state.busyActions['activelearning']}
               onSelectActionTab={this.onSelectActionTab}
               onOptionsConfig={this.onOptionsConfig}
               getActiveViewportInfo={this.getActiveViewportInfo}
-              servicesManager={this.props.servicesManager}
-              commandsManager={this.props.commandsManager}
-              onModelUsed={this.onModelUsed}
             />
-            <RegionalStats
-              ref={this.actions['regionalstats']}
-              tabIndex={6}
+            <Preprocessing
+              ref={this.actions['preprocessing']}
+              tabIndex={2}
               info={this.state.info}
               client={this.client}
-              setBusy={(busy: boolean) => this.setBusy('regionalstats', busy)}
-              isBusy={!!this.state.busyActions['regionalstats']}
-              result={this.state.results['regionalstats']}
-              onResult={(r) => this.setResult('regionalstats', r)}
+              setBusy={(busy: boolean) => this.setBusy('preprocessing', busy)}
+              isBusy={!!this.state.busyActions['preprocessing']}
+              result={this.state.results['preprocessing']}
+              onResult={(r) => this.setResult('preprocessing', r)}
               onSelectActionTab={this.onSelectActionTab}
               getActiveViewportInfo={this.getActiveViewportInfo}
-              servicesManager={this.props.servicesManager}
             />
           </div>
         )}

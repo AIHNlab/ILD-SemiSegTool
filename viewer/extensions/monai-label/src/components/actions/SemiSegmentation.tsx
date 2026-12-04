@@ -153,6 +153,10 @@ const ResetIcon = () => (
 // --- Pure helpers (no props/state - hoisted out of the component so they
 // aren't recreated every render) ---
 
+// Every tool this panel draws with - any other tool taking the primary
+// mouse button (Zoom, Pan, ... from the top toolbar) deselects this panel's.
+const PANEL_TOOL_NAMES = new Set([...Object.values(SHAPE_TOOLS), ...Object.values(EXCLUDE_SHAPE_TOOLS)]);
+
 function toolNameFor(shape, excludeMode) {
   return excludeMode ? EXCLUDE_SHAPE_TOOLS[shape] : SHAPE_TOOLS[shape];
 }
@@ -317,6 +321,9 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
   const [currentShape, setCurrentShape] = useState('point');
   const [currentLabel, setCurrentLabel] = useState<string | null>(null);
   const [excludeMode, setExcludeMode] = useState(false);
+  // False once a top-toolbar tool (Zoom, Pan, ...) took the left mouse
+  // button: no tool button shows as selected until one is clicked again.
+  const [toolPicked, setToolPicked] = useState(true);
   // The classes the image's segmentation currently contains (have voxels) -
   // what the class list offers. Refreshed when the labelmap changes.
   const [activeLabels, setActiveLabels] = useState<string[]>([]);
@@ -771,12 +778,24 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     // brush alone, so leave a shape tool that has nothing to run.
     if (currentShape !== 'brush' && !isAiClass(label)) {
       onSelectShape('brush', label);
-    } else if (currentShape === 'brush') {
+    } else if (currentShape === 'brush' && toolPicked) {
       armBrush(label);
     }
   };
 
   const onSelectShape = (shape: string, label: string | null = currentLabel) => {
+    if (!toolPicked) {
+      // Coming back from a toolbar tool: re-activate this panel's tool.
+      setToolPicked(true);
+      if (shape === currentShape) {
+        commandsManager.runCommand('setToolActive', { toolName: toolNameFor(shape, excludeMode) });
+        if (shape === 'brush') {
+          armBrush(label);
+          applyBrushSize(brushSize);
+        }
+        return;
+      }
+    }
     if (shape === currentShape) {
       // Already this shape - re-running the tool swap is a no-op anyway,
       // and re-snapshotting here would silently discard a pending,
@@ -808,6 +827,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     const nextExcludeMode = !excludeMode;
     switchTool(toolNameFor(currentShape, excludeMode), toolNameFor(currentShape, nextExcludeMode));
     setExcludeMode(nextExcludeMode);
+    setToolPicked(true);
     if (currentShape === 'brush') {
       armBrush(currentLabel);
     }
@@ -815,6 +835,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
 
   const onEnterActionTab = () => {
     refreshActiveLabels();
+    setToolPicked(true);
     commandsManager.runCommand('setToolActive', { toolName: toolNameFor(currentShape, excludeMode) });
     if (currentShape === 'brush') {
       armBrush(currentLabel);
@@ -872,7 +893,61 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
   // ref when the active tab switches. Recreated every render (no deps
   // array) so it always closes over the latest currentShape/excludeMode -
   // cheap, and safer than hand-maintaining a dependency list here.
-  useImperativeHandle(ref, () => ({ onEnterActionTab, onLeaveActionTab, onSegmentationReplaced }));
+  // Another action (Auto-Segmentation, a script, ...) started: the
+  // point/box/freehand/exclude drawings not run yet are cleared, and a
+  // pending brush edit is dropped - that action may rewrite the labelmap,
+  // so its before/after diff would no longer be the user's strokes.
+  const onOtherActionStarted = () => {
+    clearShapePrompts();
+    brushTracker.current?.stop();
+    brushTracker.current = null;
+    setBrushSnapshot(null);
+  };
+
+  // ...and once it's done, an active brush gets a fresh baseline so the
+  // next strokes are picked up again.
+  const onOtherActionFinished = () => {
+    if (currentShape === 'brush' && toolPicked && currentLabel) {
+      snapshotBrush(currentLabel);
+    }
+  };
+
+  useImperativeHandle(ref, () => ({
+    onEnterActionTab,
+    onLeaveActionTab,
+    onSegmentationReplaced,
+    onOtherActionStarted,
+    onOtherActionFinished,
+  }));
+
+  // A top-toolbar tool (Zoom, Pan, Window/Level, ...) bound to the left
+  // mouse button replaces this panel's tool in cornerstone - show that by
+  // deselecting the panel's tool button (and lift the brush's class locks,
+  // which only belong to an active brush).
+  const toolbarTakeoverRef = useRef<() => void>(() => {});
+  toolbarTakeoverRef.current = () => {
+    if (!toolPicked) {
+      return;
+    }
+    setToolPicked(false);
+    if (currentShape === 'brush') {
+      unlockAllSegments();
+    }
+  };
+  useEffect(() => {
+    const primary = cornerstoneTools.Enums.MouseBindings.Primary;
+    const onActivated = (evt) => {
+      const { toolName, toolBindingsOptions } = evt.detail || {};
+      const bindings = toolBindingsOptions?.bindings || [];
+      if (PANEL_TOOL_NAMES.has(toolName) || !bindings.some((b) => b.mouseButton === primary)) {
+        return;
+      }
+      toolbarTakeoverRef.current();
+    };
+    const event = cornerstoneTools.Enums.Events.TOOL_ACTIVATED;
+    eventTarget.addEventListener(event, onActivated);
+    return () => eventTarget.removeEventListener(event, onActivated);
+  }, []);
 
   const onUndo = () => {
     commandsManager.runCommand('undoMonaiAnnotation');
@@ -1170,7 +1245,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
 
   const toolButton = (shape: string, title: string, icon: React.ReactNode) => (
     <button
-      className={`annotationToolButton ${currentShape === shape ? 'active' : ''}`}
+      className={`annotationToolButton ${toolPicked && currentShape === shape ? 'active' : ''}`}
       title={title}
       onClick={() => onSelectShape(shape)}
     >
