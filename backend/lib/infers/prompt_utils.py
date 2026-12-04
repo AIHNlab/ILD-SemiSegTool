@@ -162,3 +162,74 @@ def point_outline(img_slice: np.ndarray, points_xy, w: int, h: int) -> np.ndarra
     grown_points = list(zip((xs_idx + x0).tolist(), (ys_idx + y0).tolist()))
     hull = convex_hull(grown_points)
     return hull if hull is not None else fallback
+
+
+# Lung envelope (lung_envelope): air below LUNG_AIR_HU inside the body,
+# closed by LUNG_CLOSE_MM (fills vessels and dense lesions - consolidation,
+# honeycombing, nodules - that sit inside the lung) and widened by
+# LUNG_MARGIN_MM.
+LUNG_AIR_HU = -400
+LUNG_CLOSE_MM = 12.0
+LUNG_MARGIN_MM = 3.0
+# Trachea / main bronchi: on an axial slice, an air region smaller than
+# AIRWAY_MAX_AREA_MM2 whose centre is within AIRWAY_MIDLINE_MM of the body's
+# midline (lung tips at the apex and base are off to the side).
+AIRWAY_MAX_AREA_MM2 = 1200.0
+LUNG_BRIDGE_MM = 5.0
+AIRWAY_MIDLINE_MM = 35.0
+AIRWAY_MARGIN_MM = 2.0
+
+
+def lung_envelope(volume: np.ndarray, spacing_zyx) -> np.ndarray:
+    """Where the lungs are, as a bool mask of `volume` ((z, y, x) CT in HU):
+    the air inside the body (air connected to the image's sides is outside
+    the patient), its large pieces only (the lungs and airways, not bowel gas
+    pockets), closed so that dense lung disease and vessels are inside it,
+    without the trachea and main bronchi. Worked out on a 2x-downsampled
+    copy - an outline, not a segmentation."""
+    from scipy import ndimage
+
+    small = volume[::2, ::2, ::2] < LUNG_AIR_HU
+    step = np.array(spacing_zyx, dtype=float) * 2
+    labeled, n = ndimage.label(small)
+    if n == 0:
+        return np.ones(volume.shape, dtype=bool)
+    outside = np.unique(np.concatenate([
+        labeled[:, 0, :].ravel(), labeled[:, -1, :].ravel(), labeled[:, :, 0].ravel(), labeled[:, :, -1].ravel(),
+    ]))
+    sizes = np.bincount(labeled.ravel())
+    sizes[0] = 0
+    sizes[outside] = 0
+    if sizes.max() == 0:
+        return np.ones(volume.shape, dtype=bool)
+    lungs = (sizes >= 0.1 * sizes.max())[labeled]
+    # The trachea and main bronchi (see AIRWAY_*): taken out of the lungs.
+    body_x = np.nonzero((volume[::2, ::2, ::2] > -500).any(axis=(0, 1)))[0]
+    mid_x = (body_x.min() + body_x.max()) / 2 if body_x.size else small.shape[2] / 2
+    pixel_mm2 = step[1] * step[2]
+    airway = np.zeros_like(lungs)
+    for z in range(lungs.shape[0]):
+        parts, count = ndimage.label(lungs[z])
+        if not count:
+            continue
+        areas = np.bincount(parts.ravel())[1:] * pixel_mm2
+        centres = ndimage.center_of_mass(lungs[z], parts, range(1, count + 1))
+        for i, (area, (_, cx)) in enumerate(zip(areas, centres), start=1):
+            if area < AIRWAY_MAX_AREA_MM2 and abs(cx - mid_x) * step[2] < AIRWAY_MIDLINE_MM:
+                airway[z][parts == i] = True
+    lungs &= ~airway
+    # Closing (dilate then erode by LUNG_CLOSE_MM) with distance transforms,
+    # then the margin.
+    grown = ndimage.distance_transform_edt(~lungs, sampling=step) <= LUNG_CLOSE_MM
+    closed = ndimage.distance_transform_edt(grown, sampling=step) > LUNG_CLOSE_MM - LUNG_MARGIN_MM
+    for z in range(closed.shape[0]):
+        closed[z] = ndimage.binary_fill_holes(closed[z])
+    # Thin bridges the closing made between the lungs (across the mediastinum
+    # at the main bronchi) go: an opening by LUNG_BRIDGE_MM, with the lungs'
+    # own air put back so no real lung is lost.
+    core = ndimage.distance_transform_edt(closed, sampling=step) > LUNG_BRIDGE_MM
+    closed = (ndimage.distance_transform_edt(~core, sampling=step) <= LUNG_BRIDGE_MM) | (closed & lungs)
+    if airway.any():
+        closed &= ndimage.distance_transform_edt(~airway, sampling=step) > AIRWAY_MARGIN_MM
+    full = np.repeat(np.repeat(np.repeat(closed, 2, axis=0), 2, axis=1), 2, axis=2)
+    return full[: volume.shape[0], : volume.shape[1], : volume.shape[2]]

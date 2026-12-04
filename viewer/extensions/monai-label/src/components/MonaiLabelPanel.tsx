@@ -130,7 +130,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
 
     this.state = {
       info: { models: [], datasets: [] },
-      action: 'preprocessing', // the section open at start (Preprocessing's defaultChecked)
+      action: 'segmentation', // the section open at start (AutoSegmentation's defaultChecked)
       options: {},
       busyActions: {},
       // Saves loaded together (Load dialog "Load selected together"):
@@ -197,27 +197,35 @@ export default class MonaiLabelPanel extends Component<any, any> {
     return { viewport, displaySet };
   };
 
-  onInfo = async (serverURI) => {
-    const nid = this.notification.show({
-      title: 'MONAI Label',
-      message: 'Connecting to MONAI Label',
-      type: 'info',
-      duration: 2000,
-    });
+  // quiet: the automatic connect when the panel opens (autoConnect) - no
+  // "Connecting..." / error toasts; returns whether it connected.
+  onInfo = async (serverURI, quiet = false) => {
+    const nid = quiet
+      ? null
+      : this.notification.show({
+          title: 'MONAI Label',
+          message: 'Connecting to MONAI Label',
+          type: 'info',
+          duration: 2000,
+        });
 
     this.serverURI = serverURI;
     const response = await this.client().info();
 
-    hideNotification(nid, this.notification);
+    if (nid) {
+      hideNotification(nid, this.notification);
+    }
     if (response.status !== 200) {
       console.error('Failed to connect to MONAI Label', response);
-      this.notification.show({
-        title: 'MONAI Label',
-        message: `Failed to connect to MONAI Label: ${describeError(response)}`,
-        type: 'error',
-        duration: 8000,
-      });
-      return;
+      if (!quiet) {
+        this.notification.show({
+          title: 'MONAI Label',
+          message: `Failed to connect to MONAI Label: ${describeError(response)}`,
+          type: 'error',
+          duration: 8000,
+        });
+      }
+      return false;
     }
     console.log(response.data);
 
@@ -333,6 +341,45 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.setState({ info: info });
     this.setState({ isDataReady: true }); // Mark as ready
     this.setState({ options: {} });
+    return true;
+  };
+
+  // Connects as soon as the panel opens - no need to press the ↻ button. If
+  // the AI server is still starting (the gateway answers 502 until its models
+  // are loaded) it keeps trying quietly, and says so once if that takes long.
+  private autoConnectTimer = null;
+  private unmounted = false;
+
+  autoConnect = async (attempt = 0) => {
+    if (this.unmounted || this.state.isDataReady) {
+      return;
+    }
+    const url = this.settings?.current?.state?.url || this.serverURI;
+    if (await this.onInfo(url, true)) {
+      return;
+    }
+    if (this.unmounted || this.state.isDataReady) {
+      return;
+    }
+    if (attempt === 5) {
+      this.notification.show({
+        title: 'MONAI Label',
+        message: 'The AI server is not reachable yet (it may still be starting) - retrying in the background.',
+        type: 'warning',
+        duration: 6000,
+      });
+    }
+    if (attempt >= 60) {
+      // ~10 minutes: give up; the ↻ button under Settings still works.
+      this.notification.show({
+        title: 'MONAI Label',
+        message: 'Could not connect to the AI server. Press ↻ under Settings to try again.',
+        type: 'error',
+        duration: 10000,
+      });
+      return;
+    }
+    this.autoConnectTimer = setTimeout(() => this.autoConnect(attempt + 1), Math.min(2000 + attempt * 1000, 10000));
   };
 
   private segmentationsSpec = null;
@@ -715,7 +762,8 @@ export default class MonaiLabelPanel extends Component<any, any> {
     for (const label of labels) {
       const s = currentSegs.info[label];
       if (!s) {
-        for (let i = 1; i <= 255; i++) {
+        // 255 is never a class: in a result it means "not looked at" (below).
+        for (let i = 1; i < 255; i++) {
           if (!currentSegs.indices.has(i)) {
             labelNames[label] = i;
             currentSegs.indices.add(i);
@@ -740,7 +788,11 @@ export default class MonaiLabelPanel extends Component<any, any> {
     const lut = new Uint8Array(256);
     for (let midx = 0; midx < 256; midx++) {
       const sidxForValue = modelToSegMapping[midx];
-      if (midx && sidxForValue) {
+      if (midx === 255) {
+        // A voxel the model never looked at (SAM2 marks the slices it didn't
+        // reach this way): the merge below keeps what is there.
+        lut[midx] = 255;
+      } else if (midx && sidxForValue) {
         lut[midx] = sidxForValue;
       } else if (override && label_class_unknown && labels.length === 1) {
         lut[midx] = midx ? labelNames[labels[0]] : 0;
@@ -844,7 +896,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
               // Brush-paint propagation: only ADD the tracked voxels, never
               // clear anything - a brush stroke is a deliberate edit, so
               // SAM2's padded margin mustn't "correct" untouched mask nearby.
-              if (v !== 0) {
+              // Only unlabelled voxels are filled: other classes are kept,
+              // same as the brush itself (their segments are locked).
+              if (v !== 0 && v !== 255 && current[j] === 0) {
                 current[j] = v;
                 changed++;
               }
@@ -956,11 +1010,12 @@ export default class MonaiLabelPanel extends Component<any, any> {
       return;
     }
 
-    console.log('(Component Mounted) Ready to Connect to MONAI Server...');
-    // await this.onInfo();
+    this.autoConnect();
   }
 
   componentWillUnmount() {
+    this.unmounted = true;
+    clearTimeout(this.autoConnectTimer);
     this.viewportSubscriptions.forEach((s) => s?.unsubscribe?.());
     this.viewportSubscriptions = [];
     clearTimeout(this.restoreTimer);

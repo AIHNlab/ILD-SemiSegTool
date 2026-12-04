@@ -11,3 +11,224 @@ index 3a33503..56b271d 100644
                  const nearToolAndNotMarkedActive = near && !annotation.highlighted;
                  const notNearToolAndMarkedActive = !near && annotation.highlighted;
                  if (nearToolAndNotMarkedActive || notNearToolAndMarkedActive) {
+diff --git a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/computeAndAddRepresentation.js b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/computeAndAddRepresentation.js
+index 74b4a64..c7935be 100644
+--- a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/computeAndAddRepresentation.js
++++ b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/computeAndAddRepresentation.js
+@@ -1,10 +1,35 @@
+-import { eventTarget } from '@cornerstonejs/core';
+-import { Events } from '../../../enums';
++import { eventTarget, getRenderingEngines, Enums as CoreEnums } from '@cornerstonejs/core';
++import { Events, SegmentationRepresentations } from '../../../enums';
+ import addRepresentationData from '../internalAddRepresentationData';
+ import { triggerSegmentationModified } from '../triggerSegmentationEvents';
+-import debounce from '../../../utilities/debounce';
+ import { registerPolySegWorker } from './registerPolySegWorker';
+ const computedRepresentations = new Map();
++// ILD-SemiSeg patch: a computed representation (the 3D view's surfaces) used
++// to be rebuilt 300 ms after every labelmap change - every pause in a brush
++// stroke rebuilt every class's surface, copying the whole labelmap on the
++// main thread each time (the drawing lag, "Converting Labelmap to Surface").
++// Now it waits until editing stops (no mouse button held, UPDATE_DELAY_MS
++// since the last change), and while no 3D view is open it isn't rebuilt at
++// all - it is when one opens.
++const UPDATE_DELAY_MS = 1000;
++const NO_3D_RECHECK_MS = 2000;
++let pointerDown = false;
++if (typeof window !== 'undefined') {
++    window.addEventListener('pointerdown', () => { pointerDown = true; }, true);
++    window.addEventListener('pointerup', () => { pointerDown = false; }, true);
++    window.addEventListener('pointercancel', () => { pointerDown = false; }, true);
++    window.addEventListener('blur', () => { pointerDown = false; });
++}
++const updateTimers = new Map();
++const subscribed = new Map();
++function has3DViewport() {
++    try {
++        return getRenderingEngines().some((engine) => engine.getViewports().some((viewport) => viewport.type === CoreEnums.ViewportType.VOLUME_3D));
++    }
++    catch (e) {
++        return true;
++    }
++}
+ async function computeAndAddRepresentation(segmentationId, type, computeFunction, updateFunction, onComputationComplete) {
+     registerPolySegWorker();
+     const data = await computeFunction();
+@@ -21,27 +46,43 @@ async function computeAndAddRepresentation(segmentationId, type, computeFunction
+     if (!representations.includes(type)) {
+         representations.push(type);
+     }
+-    subscribeToSegmentationChanges(updateFunction);
++    subscribeToSegmentationChanges(segmentationId, type, updateFunction);
+     triggerSegmentationModified(segmentationId);
+     return data;
+ }
+-function subscribeToSegmentationChanges(updateFunction) {
+-    const debouncedUpdateFunction = (event) => {
+-        _debouncedSegmentationModified(event, updateFunction);
++function subscribeToSegmentationChanges(segmentationId, type, updateFunction) {
++    const key = `${segmentationId}:${type}`;
++    const previous = subscribed.get(key);
++    if (previous) {
++        eventTarget.removeEventListener(Events.SEGMENTATION_DATA_MODIFIED, previous);
++    }
++    const onModified = (event) => {
++        if (event.detail?.segmentationId !== segmentationId) {
++            return;
++        }
++        scheduleUpdate(key, segmentationId, type, updateFunction, UPDATE_DELAY_MS);
+     };
+-    updateFunction._debouncedUpdateFunction = debouncedUpdateFunction;
+-    eventTarget.removeEventListener(Events.SEGMENTATION_DATA_MODIFIED, updateFunction._debouncedUpdateFunction);
+-    eventTarget.addEventListener(Events.SEGMENTATION_DATA_MODIFIED, updateFunction._debouncedUpdateFunction);
++    subscribed.set(key, onModified);
++    eventTarget.addEventListener(Events.SEGMENTATION_DATA_MODIFIED, onModified);
+ }
+-const _debouncedSegmentationModified = debounce((event, updateFunction) => {
+-    const segmentationId = event.detail.segmentationId;
++function scheduleUpdate(key, segmentationId, type, updateFunction, delay) {
++    clearTimeout(updateTimers.get(key));
++    updateTimers.set(key, setTimeout(() => runUpdate(key, segmentationId, type, updateFunction), delay));
++}
++function runUpdate(key, segmentationId, type, updateFunction) {
++    updateTimers.delete(key);
+     const representations = computedRepresentations.get(segmentationId);
+-    if (!representations || !representations.length) {
++    if (!representations || !representations.includes(type)) {
+         return;
+     }
+-    updateFunction(segmentationId);
+-    if (representations.length) {
+-        triggerSegmentationModified(segmentationId);
++    if (pointerDown) {
++        scheduleUpdate(key, segmentationId, type, updateFunction, UPDATE_DELAY_MS);
++        return;
+     }
+-}, 300);
++    if (type === SegmentationRepresentations.Surface && !has3DViewport()) {
++        scheduleUpdate(key, segmentationId, type, updateFunction, NO_3D_RECHECK_MS);
++        return;
++    }
++    Promise.resolve(updateFunction(segmentationId)).then(() => triggerSegmentationModified(segmentationId), (error) => console.error(error));
++}
+ export { computeAndAddRepresentation };
+diff --git a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/convertLabelmapToSurface.js b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/convertLabelmapToSurface.js
+index 592cd51..1172fee 100644
+--- a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/convertLabelmapToSurface.js
++++ b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/convertLabelmapToSurface.js
+@@ -9,7 +9,7 @@ const triggerWorkerProgress = (eventTarget, progress, id) => {
+         id,
+     });
+ };
+-export async function convertLabelmapToSurface(labelmapRepresentationData, segmentIndex) {
++export async function convertLabelmapToSurface(labelmapRepresentationData, segmentIndex, shared = {}) {
+     let volumeId;
+     if (labelmapRepresentationData.volumeId) {
+         volumeId = labelmapRepresentationData
+@@ -22,9 +22,18 @@ export async function convertLabelmapToSurface(labelmapRepresentationData, segme
+         }));
+     }
+     const volume = cache.getVolume(volumeId);
+-    const scalarData = volume.voxelManager.getCompleteScalarDataArray();
++    // ILD-SemiSeg patch: one copy of the labelmap for all the classes
++    // converted together (shared.scalarData), not one each; shared.quiet:
++    // no progress toast (background update after an edit).
++    if (!shared.scalarData) {
++        shared.scalarData = volume.voxelManager.getCompleteScalarDataArray();
++    }
++    const scalarData = shared.scalarData;
+     const { dimensions, spacing, origin, direction } = volume;
+-    triggerWorkerProgress(eventTarget, 0, segmentIndex);
++    const quiet = !!shared.quiet;
++    if (!quiet) {
++        triggerWorkerProgress(eventTarget, 0, segmentIndex);
++    }
+     const results = await workerManager.executeTask('polySeg', 'convertLabelmapToSurface', {
+         scalarData,
+         dimensions,
+@@ -35,10 +44,14 @@ export async function convertLabelmapToSurface(labelmapRepresentationData, segme
+     }, {
+         callbacks: [
+             (progress) => {
+-                triggerWorkerProgress(eventTarget, progress, segmentIndex);
++                if (!quiet) {
++                    triggerWorkerProgress(eventTarget, progress, segmentIndex);
++                }
+             },
+         ],
+     });
+-    triggerWorkerProgress(eventTarget, 100, segmentIndex);
++    if (!quiet) {
++        triggerWorkerProgress(eventTarget, 100, segmentIndex);
++    }
+     return results;
+ }
+diff --git a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/surfaceComputationStrategies.js b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/surfaceComputationStrategies.js
+index 9012947..bf6bb40 100644
+--- a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/surfaceComputationStrategies.js
++++ b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/surfaceComputationStrategies.js
+@@ -42,8 +42,9 @@ async function computeSurfaceFromLabelmapSegmentation(segmentationId, options =
+     }
+     const labelmapRepresentationData = segmentation.representationData.Labelmap;
+     const segmentIndices = options.segmentIndices || getUniqueSegmentIndices(segmentationId);
++    const shared = { quiet: !!options.quiet };
+     const promises = segmentIndices.map((index) => {
+-        const surface = convertLabelmapToSurface(labelmapRepresentationData, index);
++        const surface = convertLabelmapToSurface(labelmapRepresentationData, index, shared);
+         return surface;
+     });
+     const surfaces = await Promise.allSettled(promises);
+diff --git a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/updateSurfaceData.js b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/updateSurfaceData.js
+index 785c529..711a26d 100644
+--- a/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/updateSurfaceData.js
++++ b/node_modules/@cornerstonejs/tools/dist/esm/stateManagement/segmentation/polySeg/Surface/updateSurfaceData.js
+@@ -8,7 +8,7 @@ import { SegmentationRepresentations } from '../../../../enums';
+ import { computeSurfaceFromLabelmapSegmentation } from './surfaceComputationStrategies';
+ import { createAndCacheSurfacesFromRaw } from './createAndCacheSurfacesFromRaw';
+ export async function updateSurfaceData(segmentationId) {
+-    const surfacesObj = await computeSurfaceFromLabelmapSegmentation(segmentationId);
++    const surfacesObj = await computeSurfaceFromLabelmapSegmentation(segmentationId, { quiet: true });
+     if (!surfacesObj) {
+         return;
+     }
+diff --git a/node_modules/@cornerstonejs/tools/dist/esm/tools/segmentation/BrushTool.js b/node_modules/@cornerstonejs/tools/dist/esm/tools/segmentation/BrushTool.js
+index 97267b8..a64650b 100644
+--- a/node_modules/@cornerstonejs/tools/dist/esm/tools/segmentation/BrushTool.js
++++ b/node_modules/@cornerstonejs/tools/dist/esm/tools/segmentation/BrushTool.js
+@@ -87,6 +87,7 @@ class BrushTool extends BaseTool {
+             const enabledElement = getEnabledElement(element);
+             this._editData = this.createEditData(element);
+             this._activateDraw(element);
++            this._lastDragCanvas = eventData.currentPoints?.canvas;
+             hideElementCursor(element);
+             evt.preventDefault();
+             this._previewData.isDrag = false;
+@@ -152,6 +153,28 @@ class BrushTool extends BaseTool {
+                 delta < dragMoveDistance) {
+                 return;
+             }
++            // ILD-SemiSeg patch: a fast stroke reports positions far apart,
++            // and one circle per position left separate dots. The gap since
++            // the last painted position is filled with circles at most half a
++            // radius apart, so the stroke is continuous.
++            const last = this._lastDragCanvas;
++            const now = currentPoints.canvas;
++            const cursorPoints = this._hoverData?.brushCursor?.data?.handles?.points;
++            if (last && cursorPoints) {
++                const { viewport } = enabledElement;
++                const radiusPx = vec2.distance(viewport.worldToCanvas(cursorPoints[0]), viewport.worldToCanvas(cursorPoints[1])) / 2;
++                const step = Math.max(1, radiusPx / 2);
++                const steps = Math.min(200, Math.floor(vec2.distance(last, now) / step));
++                for (let i = 1; i <= steps; i++) {
++                    const t = i / (steps + 1);
++                    this._calculateCursor(element, [last[0] + (now[0] - last[0]) * t, last[1] + (now[1] - last[1]) * t]);
++                    this.applyActiveStrategy(enabledElement, this.getOperationData(element));
++                }
++                if (steps) {
++                    this._calculateCursor(element, now);
++                }
++            }
++            this._lastDragCanvas = now;
+             this._previewData.preview = this.applyActiveStrategy(enabledElement, this.getOperationData(element));
+             this._previewData.element = element;
+             this._previewData.timerStart = Date.now() + dragTimeMs;

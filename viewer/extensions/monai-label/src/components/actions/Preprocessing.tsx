@@ -11,7 +11,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import React, { forwardRef, useImperativeHandle } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { useActionTab, ActionTabProps } from './useActionTab';
 import { hideNotification, describeError } from '../../utils/GenericUtils';
 import './BaseTab.css';
@@ -36,6 +36,8 @@ const LayersIcon = () => (
     <polyline points="2 12 12 17 22 12" />
   </svg>
 );
+
+const NOT_IMAGES = new Set(['SEG', 'RTSTRUCT', 'SR', 'PR', 'KO', 'RTPLAN', 'RTDOSE']);
 
 function formatSize(size?: number[]) {
   return size ? size.join('×') : '—';
@@ -62,25 +64,47 @@ const Preprocessing = forwardRef<any, ActionTabProps>((props, ref) => {
     onLeaveActionTab: () => {},
   }));
 
-  const onPreprocess = async () => {
-    const { displaySet } = getActiveViewportInfo();
-    if (!displaySet) {
+  // The image series shown in the active viewport (not a SEG/SR/... overlay).
+  const activeSeriesUID = () => {
+    try {
+      const { displaySet } = getActiveViewportInfo();
+      if (!displaySet || NOT_IMAGES.has(displaySet.Modality)) {
+        return null;
+      }
+      return displaySet.SeriesInstanceUID || null;
+    } catch (e) {
+      return null; // viewports not set up yet
+    }
+  };
+
+  // quiet: the automatic run when a scan is opened - no toasts.
+  const onPreprocess = async (quiet = false) => {
+    const seriesUID = activeSeriesUID();
+    if (!seriesUID) {
       return;
     }
 
-    const nid = notification.show({
-      title: 'MONAI Label',
-      message: 'Computing preprocessing preview...',
-      type: 'info',
-      autoClose: false,
-    });
+    const nid = quiet
+      ? null
+      : notification.show({
+          title: 'MONAI Label',
+          message: 'Computing preprocessing preview...',
+          type: 'info',
+          autoClose: false,
+        });
 
     setBusy(true);
     try {
-      const response = await props.client().preprocess_image(displaySet.SeriesInstanceUID);
-      hideNotification(nid, notification);
+      const response = await props.client().preprocess_image(seriesUID);
+      if (nid) {
+        hideNotification(nid, notification);
+      }
 
       if (!response || response.status !== 200) {
+        if (quiet) {
+          console.warn('Automatic preprocessing preview failed', describeError(response));
+          return;
+        }
         notification.show({
           title: 'MONAI Label',
           message: `Failed to compute preprocessing preview: ${describeError(response)}`,
@@ -90,9 +114,15 @@ const Preprocessing = forwardRef<any, ActionTabProps>((props, ref) => {
         return;
       }
 
-      setResult(response.data);
+      setResult({ ...response.data, seriesUID });
     } catch (e) {
-      hideNotification(nid, notification);
+      if (nid) {
+        hideNotification(nid, notification);
+      }
+      if (quiet) {
+        console.warn('Automatic preprocessing preview failed', describeError(e));
+        return;
+      }
       notification.show({
         title: 'MONAI Label',
         message: `Failed to compute preprocessing preview: ${describeError(e)}`,
@@ -104,6 +134,30 @@ const Preprocessing = forwardRef<any, ActionTabProps>((props, ref) => {
     }
   };
 
+  // Runs by itself for every scan that is opened (checked every 2 s, since
+  // the viewport may not be ready yet when the panel connects) - once per
+  // series, so a failure doesn't repeat; the button re-runs it by hand.
+  const tried = useRef(new Set<string>());
+  const latest = useRef({ onPreprocess, activeSeriesUID, result, isBusy });
+  latest.current = { onPreprocess, activeSeriesUID, result, isBusy };
+  useEffect(() => {
+    const check = () => {
+      const { onPreprocess, activeSeriesUID, result, isBusy } = latest.current;
+      const seriesUID = activeSeriesUID();
+      if (!seriesUID || isBusy || tried.current.has(seriesUID)) {
+        return;
+      }
+      if (result && (!result.seriesUID || result.seriesUID === seriesUID)) {
+        return; // already shown (e.g. restored with a saved segmentation)
+      }
+      tried.current.add(seriesUID);
+      onPreprocess(true);
+    };
+    check();
+    const timer = setInterval(check, 2000);
+    return () => clearInterval(timer);
+  }, []);
+
   return (
     <div className="tab">
       <input
@@ -113,7 +167,6 @@ const Preprocessing = forwardRef<any, ActionTabProps>((props, ref) => {
         className="tab-switch"
         defaultValue="preprocessing"
         onClick={onSelectActionTab}
-        defaultChecked
       />
       <label htmlFor={tabId} className="tab-label">
         <span className="tabLabelText">
@@ -126,12 +179,12 @@ const Preprocessing = forwardRef<any, ActionTabProps>((props, ref) => {
           Preview only - Auto-Segmentation with <b>nnunet_lung</b> or <b>nnunet_ild</b> (the
           models trained on preprocessed scans) resamples to 1mm isotropic spacing and crops to
           the body bounding box internally before every run, then maps the result back onto this
-          image automatically. The other models (lobes, airways) get the original scan. Nothing
-          here needs to be run first.
+          image automatically. The other models (lobes, airways) get the original scan. This
+          preview runs by itself when a scan is opened; nothing here needs to be run first.
         </p>
         <button
           className="actionButton preprocessButton"
-          onClick={onPreprocess}
+          onClick={() => onPreprocess()}
           disabled={isBusy}
         >
           <LayersIcon />

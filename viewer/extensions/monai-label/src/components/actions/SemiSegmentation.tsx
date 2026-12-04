@@ -49,7 +49,9 @@ const EXCLUDE_SHAPE_TOOLS = {
 // on the frontend, not what the backend actually crops/classifies.
 const POINT_NEIGHBORHOOD_RADIUS = 48;
 
-// Mirrors sam2_interactive.py's MAX_FRAMES_TO_TRACK. SAM2 only ever writes
+// Mirrors sam2_interactive.py's MAX_FRAMES_TO_TRACK (brush edits only - a
+// point/box/freehand prompt is tracked as far as the structure goes and marks
+// what it didn't reach itself, see onRunInference). SAM2 only ever writes
 // (or genuinely decides) anything within this many slices of the prompted
 // slice - everywhere else its result array is just a zero-filled
 // placeholder that was never inferenced, not an actual "not this class"
@@ -176,6 +178,31 @@ function boundsOf(points) {
   };
 }
 
+// The plane a shape was drawn in: 0 axial, 1 coronal, 2 sagittal (same
+// numbering as sam2_interactive.py's PLANE_ORDERS). PLANE_AXES[axis] picks a
+// voxel index [x, y, z] apart into that plane's [column, row, frame] - the
+// coordinates the server expects a prompt in.
+const PLANE_AXES = { 0: [0, 1, 2], 1: [0, 2, 1], 2: [1, 2, 0] };
+
+// Which plane an annotation was drawn in: the volume axis its view's normal
+// runs along (the largest step in index space along the normal).
+function planeAxisOf(annotation, worldToIndex): number {
+  const normal = annotation.metadata?.viewPlaneNormal;
+  const point = annotation.data?.handles?.points?.[0] || annotation.data?.contour?.polyline?.[0];
+  if (!normal || !point) {
+    return 0;
+  }
+  const a = worldToIndex(point);
+  const b = worldToIndex([point[0] + normal[0], point[1] + normal[1], point[2] + normal[2]]);
+  const step = [0, 1, 2].map((i) => Math.abs(b[i] - a[i]));
+  const indexAxis = step.indexOf(Math.max(...step)); // 0 x, 1 y, 2 z
+  return indexAxis === 2 ? 0 : indexAxis === 1 ? 1 : 2;
+}
+
+function toPlane(index: number[], axis: number): number[] {
+  return PLANE_AXES[axis].map((i) => index[i]);
+}
+
 // For now Annotation Tools offers only these models (if the server has
 // them). Empty the list to offer every prompt-capable model again.
 const SEMI_SEGMENTATION_MODELS = ['sam2_ild'];
@@ -224,10 +251,6 @@ function activeClassNames(segmentationService, segInfo) {
     .sort((a, b) => a.localeCompare(b));
 }
 
-function clearPointAnnotations() {
-  removeToolAnnotations([SHAPE_TOOLS.point]);
-}
-
 // Point/rectangle/freehand prompts (and their exclude shapes) drawn but not
 // run yet. Picking the brush clears them: Run sends every drawn shape, so
 // leftovers would otherwise be run together with the brush stroke.
@@ -257,7 +280,18 @@ function removeToolAnnotations(toolNames: string[]) {
   renderAllViewports();
 }
 
-// Same "consumed once used" reasoning as clearPointAnnotations - an exclude
+// Removes the given annotations (prompt shapes a run has used).
+function removeAnnotationsByUID(uids: string[]) {
+  const { state } = cornerstoneTools.annotation;
+  for (const uid of uids) {
+    if (uid && state.getAnnotation(uid)) {
+      state.removeAnnotation(uid);
+    }
+  }
+  renderAllViewports();
+}
+
+// Same "used up once run" reasoning as the prompt shapes - an exclude
 // shape is a one-shot correction to whatever run it was attached to, not a
 // standing marker.
 function clearExcludeAnnotations() {
@@ -480,17 +514,27 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       return [];
     }
 
-    const points = annotations.map((annotation) =>
-      worldToIndex(annotation.data.handles.points[0]).map(Math.round)
-    );
-    // Padded bounding box around all points - a safe upper bound for the
-    // merge-protection region regardless of whether the backend ends up
-    // tracing a hull (which stays within this box) or falling back to a
-    // small local neighborhood for <3 points.
-    const { xmin, ymin, xmax, ymax } = boundsOf(points);
-    return [
-      {
+    // One prompt per view the points were placed in (normally just one),
+    // in that plane's [column, row, frame] coordinates (= [x, y, z] axial).
+    const byAxis = new Map();
+    for (const annotation of annotations) {
+      const axis = planeAxisOf(annotation, worldToIndex);
+      const point = toPlane(worldToIndex(annotation.data.handles.points[0]).map(Math.round), axis);
+      if (!byAxis.has(axis)) {
+        byAxis.set(axis, { points: [], uids: [] });
+      }
+      byAxis.get(axis).points.push(point);
+      byAxis.get(axis).uids.push(annotation.annotationUID);
+    }
+    return Array.from(byAxis.entries()).map(([axis, { points, uids }]) => {
+      // Padded bounding box around all points - a safe upper bound for the
+      // merge-protection region regardless of whether the backend ends up
+      // tracing a hull (which stays within this box) or falling back to a
+      // small local neighborhood for <3 points.
+      const { xmin, ymin, xmax, ymax } = boundsOf(points);
+      return {
         kind: 'point',
+        axis,
         params: { foreground: points },
         xyBounds: {
           xmin: xmin - POINT_NEIGHBORHOOD_RADIUS,
@@ -500,10 +544,11 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
         },
         // points[0][2]: same "points share one key slice" assumption the
         // backend already makes for this prompt (nnunet.py/sam2_interactive.py
-        // both key off foreground[0]'s z).
+        // both key off foreground[0]'s frame).
         z: points[0][2],
-      },
-    ];
+        uids,
+      };
+    });
   };
 
   // A box prompt is inherently a single box, so every rectangle currently in
@@ -516,13 +561,16 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     const annotations = getToolAnnotations('RectangleROI');
 
     return annotations.map((annotation) => {
-      const corners = annotation.data.handles.points.map((pt) => worldToIndex(pt).map(Math.round));
+      const axis = planeAxisOf(annotation, worldToIndex);
+      const corners = annotation.data.handles.points.map((pt) => toPlane(worldToIndex(pt).map(Math.round), axis));
       const z = corners[0][2];
       const { xmin, ymin, xmax, ymax } = boundsOf(corners);
       return {
+        axis,
         params: { roi: { start: [xmin, ymin, z], end: [xmax, ymax, z] } },
         xyBounds: { xmin, ymin, xmax, ymax },
         z,
+        uids: [annotation.annotationUID],
       };
     });
   };
@@ -533,15 +581,18 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     const annotations = getToolAnnotations('PlanarFreehandROI');
 
     return annotations.map((annotation) => {
-      const vertices = annotation.data.contour.polyline.map((pt) => worldToIndex(pt).map(Math.round));
+      const axis = planeAxisOf(annotation, worldToIndex);
+      const vertices = annotation.data.contour.polyline.map((pt) => toPlane(worldToIndex(pt).map(Math.round), axis));
       const z = vertices[0][2];
       return {
+        axis,
         params: {
           mask_polygon: vertices.map((p) => [p[0], p[1]]),
           roi_slice: z,
         },
         xyBounds: boundsOf(vertices),
         z,
+        uids: [annotation.annotationUID],
       };
     });
   };
@@ -673,21 +724,29 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     const shapes = [];
     const points = [];
 
+    // Each in the [column, row] coordinates of the view it was drawn in,
+    // tagged with that plane (axis) - see PLANE_AXES.
+    const inPlane = (annotation, pts) => {
+      const axis = planeAxisOf(annotation, worldToIndex);
+      return { axis, coords: pts.map((pt) => toPlane(worldToIndex(pt).map(Math.round), axis)) };
+    };
+
     for (const annotation of getToolAnnotations('ProbeMONAILabelExclude')) {
-      const [x, y, z] = worldToIndex(annotation.data.handles.points[0]).map(Math.round);
-      shapes.push({ type: 'point', xy: [x, y] });
-      points.push([x, y, z]);
+      const { axis, coords } = inPlane(annotation, [annotation.data.handles.points[0]]);
+      const [x, y, z] = coords[0];
+      shapes.push({ type: 'point', xy: [x, y], axis });
+      points.push({ axis, point: [x, y, z] });
     }
 
     for (const annotation of getToolAnnotations('RectangleROIExclude')) {
-      const corners = annotation.data.handles.points.map((pt) => worldToIndex(pt).map(Math.round));
-      const { xmin, ymin, xmax, ymax } = boundsOf(corners);
-      shapes.push({ type: 'box', start: [xmin, ymin], end: [xmax, ymax] });
+      const { axis, coords } = inPlane(annotation, annotation.data.handles.points);
+      const { xmin, ymin, xmax, ymax } = boundsOf(coords);
+      shapes.push({ type: 'box', start: [xmin, ymin], end: [xmax, ymax], axis });
     }
 
     for (const annotation of getToolAnnotations('PlanarFreehandROIExclude')) {
-      const vertices = annotation.data.contour.polyline.map((pt) => worldToIndex(pt).map(Math.round));
-      shapes.push({ type: 'polygon', points: vertices.map((p) => [p[0], p[1]]) });
+      const { axis, coords } = inPlane(annotation, annotation.data.contour.polyline);
+      shapes.push({ type: 'polygon', points: coords.map((p) => [p[0], p[1]]), axis });
     }
 
     return { shapes, points };
@@ -884,15 +943,29 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     // onSelectShape), so it can show up here even though this Run is for a
     // completely different, current shape - skip it rather than blocking
     // everything else this Run was actually meant to do.
-    const prompts = isSam2 ? allPrompts : allPrompts.filter((p) => p.kind !== 'brush');
-    const skippedBrush = allPrompts.length - prompts.length;
+    const withoutBrush = isSam2 ? allPrompts : allPrompts.filter((p) => p.kind !== 'brush');
+    const skippedBrush = allPrompts.length - withoutBrush.length;
+    // Only SAM2 takes shapes drawn on a coronal/sagittal view; nnU-Net reads
+    // every shape as drawn on an axial slice.
+    const prompts = isSam2 ? withoutBrush : withoutBrush.filter((p) => !p.axis);
+    const skippedPlane = withoutBrush.length - prompts.length;
 
+    if (skippedPlane) {
+      notification.show({
+        title: 'MONAI Label - ' + model,
+        message: `Skipping ${skippedPlane} shape(s) drawn on a coronal/sagittal view - this model only takes shapes drawn on the axial view`,
+        type: 'warning',
+        duration: 8000,
+      });
+    }
     if (!prompts.length) {
       notification.show({
         title: 'MONAI Label - ' + model,
         message: skippedBrush
           ? 'Brush painting only works with the SAM2 model - switch models to send it'
-          : 'Draw a point, rectangle, freehand ROI, or brush stroke on the image first',
+          : skippedPlane
+            ? 'Draw the shape on the axial view for this model'
+            : 'Draw a point, rectangle, freehand ROI, or brush stroke on the image first',
         type: 'error',
         duration: 6000,
       });
@@ -924,7 +997,9 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
 
     let failures = 0;
     let lastError = null;
-    let pointRunSucceeded = false;
+    // The point/rectangle/freehand shapes of the prompts that ran - removed
+    // afterwards (used up); a failed prompt's shape stays for a retry.
+    const usedShapeUIDs: string[] = [];
     let brushRunSucceeded = false;
     let excludeUsed = false;
     // Everything below is wrapped so a thrown exception - e.g. updateView
@@ -937,14 +1012,12 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     // body still throws downstream, in updateView, not here).
     try {
       for (let i = 0; i < prompts.length; i++) {
-        const { kind, params: roi, xyBounds, z, mode, bounds3d } = prompts[i];
-        // SAM2 always gets a z bound (its result is only ever real within
-        // SAM2_MAX_FRAMES_TO_TRACK of the prompted slice(s)). nnU-Net's
-        // result across the full depth is normally a real classification,
-        // not a placeholder - EXCEPT for a point prompt, whose hull is
-        // grown from one slice's local pixel similarity and which nnU-Net
-        // therefore only classifies within a small z window around it too
-        // (see POINT_Z_MARGIN/nnunet.py's Z_MIN_SIZE). A brush prompt
+        const { kind, params: roi, xyBounds, z, mode, bounds3d, uids, axis = 0 } = prompts[i];
+        // nnU-Net's result across the full depth is normally a real
+        // classification, not a placeholder - EXCEPT for a point prompt,
+        // whose hull is grown from one slice's local pixel similarity and
+        // which nnU-Net therefore only classifies within a small z window
+        // around it too (see POINT_Z_MARGIN/nnunet.py's Z_MIN_SIZE). A brush prompt
         // carries zMin/zMax (the union of every slice it touched) instead
         // of a single z - matches sam2_interactive.py's _propagate_multi,
         // which tracks SAM2_MAX_FRAMES_TO_TRACK past each end of that same
@@ -952,23 +1025,29 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
         let bounds = xyBounds;
         if (kind === 'brush' && bounds3d) {
           bounds = bounds3d;
-        } else if (z != null) {
-          if (isSam2) {
-            bounds = { ...xyBounds, zmin: z - SAM2_MAX_FRAMES_TO_TRACK, zmax: z + SAM2_MAX_FRAMES_TO_TRACK };
-          } else if (kind === 'point') {
-            bounds = { ...xyBounds, zmin: z - POINT_Z_MARGIN, zmax: z + POINT_Z_MARGIN };
-          }
+        } else if (isSam2) {
+          // SAM2 point/box/freehand: tracked as far as the structure goes
+          // (sam2_interactive.py _propagate), and every voxel it didn't
+          // decide comes back as 255, which the merge keeps - so no region
+          // limit is needed here.
+          bounds = undefined;
+        } else if (z != null && kind === 'point') {
+          bounds = { ...xyBounds, zmin: z - POINT_Z_MARGIN, zmax: z + POINT_Z_MARGIN };
         }
+        const promptExcludeShapes = isSam2 ? excludeShapes : excludeShapes.filter((shape) => !shape.axis);
+        const promptExcludePoints = excludePoints.filter((p) => p.axis === axis).map((p) => p.point);
         const params = {
           ...(config && config.infer && config.infer[model] ? config.infer[model] : {}),
           ...(currentLabel ? { label: currentLabel } : {}),
           ...roi,
-          // exclude_shapes: guaranteed post-hoc cut, every model/prompt type.
-          // background: SAM2's own native negative-point input (points
-          // only) - harmless to also send when the model is nnU-Net, which
-          // ignores it.
-          ...(excludeShapes.length ? { exclude_shapes: excludeShapes } : {}),
-          ...(excludePoints.length ? { background: excludePoints } : {}),
+          ...(axis ? { axis } : {}),
+          // exclude_shapes: guaranteed post-hoc cut, every model/prompt type
+          // (SAM2 cuts each in the plane it was drawn in; nnU-Net takes the
+          // axial ones). background: SAM2's own native negative-point input
+          // (points only, those drawn in this prompt's plane) - harmless to
+          // also send when the model is nnU-Net, which ignores it.
+          ...(promptExcludeShapes.length ? { exclude_shapes: promptExcludeShapes } : {}),
+          ...(promptExcludePoints.length ? { background: promptExcludePoints } : {}),
         };
 
         // eslint-disable-next-line no-await-in-loop
@@ -988,8 +1067,8 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
           continue;
         }
 
-        if (kind === 'point') {
-          pointRunSucceeded = true;
+        if (uids) {
+          usedShapeUIDs.push(...uids);
         }
         if (kind === 'brush') {
           brushRunSucceeded = true;
@@ -1019,11 +1098,11 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
         }
       }
 
-      // Points are consumed once used - clear them so the next points
-      // placed start a fresh outline instead of silently combining with
-      // these.
-      if (pointRunSucceeded) {
-        clearPointAnnotations();
+      // Points, rectangles and freehand outlines are used up once run -
+      // removed so the next Run doesn't send them again (and new points
+      // start a fresh outline instead of combining with these).
+      if (usedShapeUIDs.length) {
+        removeAnnotationsByUID(usedShapeUIDs);
       }
       if (excludeUsed) {
         clearExcludeAnnotations();

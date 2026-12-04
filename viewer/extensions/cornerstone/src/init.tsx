@@ -298,35 +298,50 @@ export default async function init({
   initializeWebWorkerProgressHandler(servicesManager.services.uiNotificationService);
 }
 
+// One message per kind of job, not one per item: the 3D view builds a surface
+// per class (id = class index), all started at once - one toast each put
+// several identical "Converting Labelmap to Surface" messages on screen.
+const WORKER_JOB_LABELS = {
+  'Converting Labelmap to Surface': ['Building 3D surfaces', 'class', 'classes'],
+};
+
 function initializeWebWorkerProgressHandler(uiNotificationService) {
-  const activeToasts = new Map();
+  // type -> { pending: Set of ids, done: number }
+  const jobs = new Map();
+
+  const show = (type, job) => {
+    const [title, one, many] = WORKER_JOB_LABELS[type] || [type, 'item', 'items'];
+    const total = job.pending.size + job.done;
+    const finished = job.pending.size === 0;
+    uiNotificationService.show({
+      id: `worker-${type}`,
+      title,
+      message: finished
+        ? `Done (${total} ${total === 1 ? one : many})`
+        : `${job.done} of ${total} ${total === 1 ? one : many} done...`,
+      type: finished ? 'success' : 'loading',
+      duration: finished ? 2000 : Infinity,
+    });
+  };
 
   eventTarget.addEventListener(EVENTS.WEB_WORKER_PROGRESS, ({ detail }) => {
     const { progress, type, id } = detail;
 
-    const cacheKey = `${type}-${id}`;
-    if (progress === 0 && !activeToasts.has(cacheKey)) {
-      const progressPromise = new Promise((resolve, reject) => {
-        activeToasts.set(cacheKey, { resolve, reject });
-      });
-
-      uiNotificationService.show({
-        id: cacheKey,
-        title: `${type}`,
-        message: `${type}: ${progress}%`,
-        autoClose: false,
-        promise: progressPromise,
-        promiseMessages: {
-          loading: `Computing...`,
-          success: `Completed successfully`,
-          error: 'Web Worker failed',
-        },
-      });
-    } else {
-      if (progress === 100) {
-        const { resolve } = activeToasts.get(cacheKey);
-        resolve({ progress, type });
-        activeToasts.delete(cacheKey);
+    if (progress === 0) {
+      let job = jobs.get(type);
+      if (!job || job.pending.size === 0) {
+        job = { pending: new Set(), done: 0 };
+        jobs.set(type, job);
+      }
+      if (!job.pending.has(id)) {
+        job.pending.add(id);
+        show(type, job);
+      }
+    } else if (progress === 100) {
+      const job = jobs.get(type);
+      if (job?.pending.delete(id)) {
+        job.done += 1;
+        show(type, job);
       }
     }
   });

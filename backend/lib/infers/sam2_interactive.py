@@ -7,7 +7,7 @@ from PIL import Image as PILImage
 
 from monailabel.interfaces.tasks.infer_v2 import InferType
 from monailabel.tasks.infer.basic_infer import BasicInferTask
-from lib.infers.prompt_utils import normalize_ct, bbox_mask, polygon_mask, point_outline, exclude_region_mask
+from lib.infers.prompt_utils import normalize_ct, bbox_mask, polygon_mask, point_outline, exclude_region_mask, lung_envelope
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,41 @@ IMG_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
 # (and wastes time processing hundreds of irrelevant slices). 60 covers most
 # real lesion extents while still bounding runaway drift across the volume -
 # raise further if findings still get cut off at the window edge.
-MAX_FRAMES_TO_TRACK = 60
+MAX_FRAMES_TO_TRACK = 60  # brush edits (_propagate_multi)
+
+# Point/box/freehand prompts are tracked until the object ends: tracking in a
+# direction stops after TRACK_STOP_EMPTY slices in a row with nothing found,
+# and at the latest MAX_TRACK_MM from the drawn slice - in mm, so a prompt
+# reaches as far on a sagittal/coronal view (0.7 mm slices) as on an axial
+# one (often 1.25 mm).
+MAX_TRACK_MM = 150.0
+TRACK_STOP_EMPTY = 3
+# A slice whose result is under this fraction of the largest one so far
+# counts as empty (a last sliver at the structure's edge).
+TRACK_EMPTY_FRACTION = 0.02
+# ...and when it passes a narrowing into a different structure: the area per
+# slice fell below TRACK_VALLEY of its peak and then grew again to
+# TRACK_REGROW times that low point (e.g. from one lung through the
+# mediastinum, where the lungs touch, into the other lung). Tracking stops
+# and the slices after the narrowest one are dropped.
+TRACK_VALLEY = 0.5
+TRACK_REGROW = 2.0
+TRACK_REGROW_MIN_PIXELS = 200
+
+# The drawn region (box, freehand outline, or a point prompt's outline) keeps
+# the result in place: exact on the drawn slice, and on the other slices it
+# may widen by CLIP_GROW_PER_MM mm per mm away from it, at most
+# CLIP_GROW_MAX_MM - so the result can follow the structure's changing shape
+# without spreading across the chest.
+CLIP_GROW_PER_MM = 0.5
+CLIP_GROW_MAX_MM = 30.0
+
+# Result value for "keep what is there" (the viewer's merge, MonaiLabelPanel
+# updateView). A point/box/freehand run only clears the class inside the
+# drawn region on the drawn slice (the user's explicit correction); on every
+# other slice it only adds - anything it didn't find there is kept, so a run
+# reaching far through the lung can't wipe out earlier annotation of the class.
+NOT_EXAMINED = 255
 
 
 def _resize_to_rgb(imgs: np.ndarray, size: int = SAM2_SIZE) -> np.ndarray:
@@ -56,6 +90,28 @@ def _scale_xy(x: float, y: float, w: int, h: int) -> tuple:
 
 
 MAX_PROMPT_POINTS = 40
+
+# The plane a prompt was drawn in, as the (frame, row, column) order of the
+# volume's (z, y, x) axes: axial frames are z slices, coronal y, sagittal x.
+# A prompt drawn on a coronal/sagittal view arrives in that plane's own
+# [column, row, frame] coordinates ("axis" in the request); the volume is
+# turned so that plane's slices are SAM2's frames, and the result turned back.
+PLANE_ORDERS = {0: (0, 1, 2), 1: (1, 0, 2), 2: (2, 0, 1)}
+PLANE_NAMES = ("axial", "coronal", "sagittal")
+
+
+def _apply_exclude_shapes(masks: np.ndarray, exclude_shapes) -> None:
+    """Carves the exclude shapes out of masks ((z, y, x), in place). Each
+    shape is in the [column, row] coordinates of the plane it was drawn in
+    (its "axis", axial if missing) and removes that region on every slice of
+    that plane."""
+    by_axis = {}
+    for shape in exclude_shapes:
+        by_axis.setdefault(int(shape.get("axis", 0)), []).append(shape)
+    for axis, shapes in by_axis.items():
+        view = masks.transpose(PLANE_ORDERS[axis])  # a view: writes go to masks
+        _, h, w = view.shape
+        view *= exclude_region_mask(w, h, shapes)[None, :, :]
 
 # Padding around a brush-drawn mask's own bounding box before clipping the
 # propagated result to it - the mask is already pixel-exact (unlike a point
@@ -142,22 +198,91 @@ class SAM2InteractiveInferTask(BasicInferTask):
                     )
         return self._predictor
 
-    def _propagate(self, predictor, imgs_tensor, key_slice, add_prompt, d, h, w):
+    def _envelope(self, image_path, volume, spacing_zyx):
+        """lung_envelope of the image, remembered for the last few images
+        (runs on the same scan don't redo it)."""
+        cache = self.__dict__.setdefault("_envelopes", {})
+        if image_path not in cache:
+            if len(cache) >= 3:
+                cache.pop(next(iter(cache)))
+            cache[image_path] = lung_envelope(volume, spacing_zyx)
+        return cache[image_path]
+
+    def _propagate(self, predictor, imgs_tensor, key_slice, add_prompt, d, h, w, region, frame_mm, pixel_mm, inside=None):
+        """Tracks a point/box/freehand prompt forward and backward from
+        key_slice until the object ends (see MAX_TRACK_MM, TRACK_STOP_EMPTY),
+        keeping it within `region` (2D, the drawn region) widened with the
+        distance from key_slice (CLIP_GROW_*) and inside `inside` (the lungs,
+        (D, H, W) bool, or None). frame_mm: slice spacing along
+        the tracking direction; pixel_mm: (row, column) spacing. Returns
+        (masks, decided): decided marks where a 0 in masks means "not this
+        class" - the drawn region on the drawn slice (see NOT_EXAMINED)."""
+        from scipy import ndimage
+
         pred_masks = np.zeros((d, h, w), dtype=np.uint8)
+        tracked = np.zeros((d, h, w), dtype=bool)
+        # mm from each pixel to the drawn region (0 inside it)
+        dist = ndimage.distance_transform_edt(region == 0, sampling=pixel_mm) if region.any() else None
+        max_frames = max(1, int(np.ceil(MAX_TRACK_MM / frame_mm)))
 
         for reverse in (False, True):
             state = predictor.init_state(imgs_tensor, video_height=SAM2_SIZE, video_width=SAM2_SIZE)
             add_prompt(predictor, state, key_slice)
+            empty = 0
+            peak = 0
+            low = None  # (area, frame) of the narrowest slice after the peak
+            after_low = []  # frames tracked after it
             for fi, _, logits in predictor.propagate_in_video(
                 state,
                 start_frame_idx=key_slice,
-                max_frame_num_to_track=MAX_FRAMES_TO_TRACK,
+                max_frame_num_to_track=max_frames,
                 reverse=reverse,
             ):
-                pred_masks[fi] = _collect_masks(logits, h, w)
+                mask = _collect_masks(logits, h, w)
+                if dist is None:
+                    allowed = np.ones((h, w), dtype=bool)
+                else:
+                    grow = min(abs(fi - key_slice) * frame_mm * CLIP_GROW_PER_MM, CLIP_GROW_MAX_MM)
+                    allowed = dist <= grow
+                mask *= allowed
+                if inside is not None:
+                    mask *= inside[fi]
+                pred_masks[fi] = mask
+                tracked[fi] |= allowed
+                if fi == key_slice:
+                    continue
+                area = int(mask.sum())
+                empty = 0 if area > TRACK_EMPTY_FRACTION * peak else empty + 1
+                if empty >= TRACK_STOP_EMPTY:
+                    break
+                if area >= peak:
+                    peak, low, after_low = area, None, []
+                elif low is None or area < low[0]:
+                    low, after_low = (area, fi), []
+                else:
+                    after_low.append(fi)
+                    if (
+                        low[0] < TRACK_VALLEY * peak
+                        and area >= TRACK_REGROW * low[0]
+                        and area - low[0] >= TRACK_REGROW_MIN_PIXELS
+                    ):
+                        # Into a different structure: undecided past the narrowing.
+                        logger.info("SAM2 tracking stopped at a narrowing on slice %d", low[1])
+                        pred_masks[after_low] = 0
+                        tracked[after_low] = False
+                        break
             predictor.reset_state(state)
 
-        return pred_masks
+        reached = np.nonzero(tracked.any(axis=(1, 2)))[0]
+        logger.info(
+            "SAM2 tracked slices %d-%d (drawn on %d, %.1f mm slices)",
+            reached.min(), reached.max(), key_slice, frame_mm,
+        )
+        decided = np.zeros((d, h, w), dtype=bool)
+        decided[key_slice] = region > 0
+        if inside is not None:
+            decided[key_slice] &= inside[key_slice]
+        return pred_masks, decided
 
     def _propagate_multi(self, predictor, imgs_tensor, frame_masks, d, h, w):
         """Same idea as _propagate, but for several already-known mask prompts at
@@ -203,7 +328,7 @@ class SAM2InteractiveInferTask(BasicInferTask):
         )  # (n, 3) as z, y, x
         distinct = [len(np.unique(vox[:, i])) for i in range(3)]
         axis = int(np.argmin(distinct))  # 0 axial, 1 coronal, 2 sagittal; ties -> axial
-        order = {0: (0, 1, 2), 1: (1, 0, 2), 2: (2, 0, 1)}[axis]
+        order = PLANE_ORDERS[axis]
         logger.info("SAM2 brush: %d voxels, propagating along %s", len(vox), ("axial", "coronal", "sagittal")[axis])
 
         frames = np.ascontiguousarray(img_np.transpose(order))
@@ -257,7 +382,28 @@ class SAM2InteractiveInferTask(BasicInferTask):
 
         sitk_img = sitk.ReadImage(image_path)
         img_np = sitk.GetArrayFromImage(sitk_img).astype(np.float32)  # (D, H, W)
+        # Point/box/freehand prompts: the plane they were drawn in (see
+        # PLANE_ORDERS) - the volume is worked on turned to it, so below
+        # (D, H, W) are that plane's (frames, rows, columns).
+        axis = 0 if brush_masks else int(request.get("axis") or 0)
+        if axis not in PLANE_ORDERS:
+            raise ValueError(f"unknown plane axis {axis}")
+        if axis:
+            logger.info("SAM2 prompt drawn on a %s view", PLANE_NAMES[axis])
+            img_np = np.ascontiguousarray(img_np.transpose(PLANE_ORDERS[axis]))
         d, h, w = img_np.shape
+        # Voxel spacing of the (turned) volume: frames, rows, columns.
+        sx, sy, sz = sitk_img.GetSpacing()
+        frame_mm, row_mm, col_mm = (np.array([sz, sy, sx])[list(PLANE_ORDERS[axis])]).tolist()
+        examined = None  # point/box/freehand: the voxels the run decided (see _propagate)
+        # Point/box/freehand results stay inside the lungs: past the lung's
+        # edge SAM2 otherwise follows slivers of chest wall.
+        inside = None
+        if not brush_masks:
+            original = sitk.GetArrayFromImage(sitk_img)
+            inside = self._envelope(image_path, original, (sz, sy, sx))
+            if axis:
+                inside = np.ascontiguousarray(inside.transpose(PLANE_ORDERS[axis]))
 
         predictor = self._get_predictor(device)
         pred_masks = np.zeros((d, h, w), dtype=np.uint8)
@@ -278,7 +424,10 @@ class SAM2InteractiveInferTask(BasicInferTask):
                         inference_state=state, frame_idx=frame_idx, obj_id=1, points=pts, labels=lbs
                     )
 
-                pred_masks = self._propagate(predictor, imgs_tensor, key_slice, add_prompt, d, h, w)
+                region = polygon_mask(mask_polygon, w, h)
+                pred_masks, examined = self._propagate(
+                    predictor, imgs_tensor, key_slice, add_prompt, d, h, w, region, frame_mm, (row_mm, col_mm), inside
+                )
 
             elif roi:
                 xmin, ymin, z = roi["start"]
@@ -293,7 +442,10 @@ class SAM2InteractiveInferTask(BasicInferTask):
                         inference_state=state, frame_idx=frame_idx, obj_id=1, box=box_scaled
                     )
 
-                pred_masks = self._propagate(predictor, imgs_tensor, key_slice, add_prompt, d, h, w)
+                region = bbox_mask(w, h, xmin, ymin, xmax, ymax)
+                pred_masks, examined = self._propagate(
+                    predictor, imgs_tensor, key_slice, add_prompt, d, h, w, region, frame_mm, (row_mm, col_mm), inside
+                )
 
             elif foreground:
                 # OHIF sends clicks as [x, y, z] where x=column, y=row, z=slice index
@@ -313,41 +465,26 @@ class SAM2InteractiveInferTask(BasicInferTask):
                         inference_state=state, frame_idx=frame_idx, obj_id=1, points=pts, labels=lbs
                     )
 
-                pred_masks = self._propagate(predictor, imgs_tensor, key_slice, add_prompt, d, h, w)
+                # Points don't draw a region at all, so SAM2's own point-prompt
+                # mask has nothing explicit to be bounded by - same idea as
+                # nnU-Net's point path (lib/infers/nnunet.py): grow a real,
+                # edge-aware region from the clicks (random_walker) and take
+                # its hull as the outline that keeps SAM2's mask in place.
+                hull = point_outline(normalize_ct(img_np[key_slice]), fg[:, :2].tolist(), w, h)
+                region = polygon_mask(hull.tolist(), w, h) if hull is not None else np.ones((h, w), dtype=np.uint8)
+                pred_masks, examined = self._propagate(
+                    predictor, imgs_tensor, key_slice, add_prompt, d, h, w, region, frame_mm, (row_mm, col_mm), inside
+                )
 
             else:
                 logger.warning(
                     "SAM2 inference called with no prompt (foreground/roi/mask_polygon/brush_masks)"
                 )
 
-        # roi/freehand prompts draw an explicit region - the user is telling the
-        # model "look only here". SAM2's mask decoder isn't actually constrained
-        # to that region (video tracking especially can drift), so clip anything
-        # it finds outside the drawn bounds, on every tracked slice.
-        if brush_masks:
-            pass  # clipped in its own plane by _propagate_brush
-        elif roi:
-            xmin, ymin, _ = roi["start"]
-            xmax, ymax, _ = roi["end"]
-            clip = bbox_mask(w, h, xmin, ymin, xmax, ymax)
-            pred_masks *= clip[None, :, :]
-        elif mask_polygon:
-            clip = polygon_mask(mask_polygon, w, h)
-            pred_masks *= clip[None, :, :]
-        elif foreground:
-            # Points don't draw a region at all, so SAM2's own point-prompt
-            # mask has nothing explicit to be bounded by - same idea as
-            # nnU-Net's point path (lib/infers/nnunet.py): grow a real,
-            # edge-aware region from the clicks (random_walker) and take its
-            # hull as the outline, then clip SAM2's mask to it. Keeps SAM2's
-            # own object tracing but stops it drifting/scattering outside
-            # where the clicks actually indicated.
-            fg = np.array(foreground)
-            img_slice = normalize_ct(img_np[key_slice])
-            hull = point_outline(img_slice, fg[:, :2].tolist(), w, h)
-            if hull is not None:
-                clip = polygon_mask(hull.tolist(), w, h)
-                pred_masks *= clip[None, :, :]
+        if axis:
+            pred_masks = np.ascontiguousarray(pred_masks.transpose(np.argsort(PLANE_ORDERS[axis])))
+            if examined is not None:
+                examined = np.ascontiguousarray(examined.transpose(np.argsort(PLANE_ORDERS[axis])))
 
         if exclude_shapes:
             # background points already steer SAM2's own point-prompt mask
@@ -356,12 +493,13 @@ class SAM2InteractiveInferTask(BasicInferTask):
             # prompt), but that's a soft influence on the mask decoder, not
             # a hard guarantee. This carves the exclude region(s) out
             # unconditionally, for every prompt type, the same way nnU-Net's
-            # exclude handling does.
-            clip = exclude_region_mask(w, h, exclude_shapes)
-            pred_masks *= clip[None, :, :]
+            # exclude handling does - each in the plane it was drawn in.
+            _apply_exclude_shapes(pred_masks, exclude_shapes)
 
         if label_value != 1:
             pred_masks = pred_masks * label_value
+        if examined is not None:
+            pred_masks[(pred_masks == 0) & ~examined] = NOT_EXAMINED
 
         ext = request.get("result_extension", ".nrrd")
         if not ext.startswith("."):

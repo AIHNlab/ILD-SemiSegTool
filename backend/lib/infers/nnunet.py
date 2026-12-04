@@ -1,4 +1,5 @@
 import os, glob, tempfile, torch
+import SimpleITK as sitk
 from monailabel.interfaces.tasks.infer_v2 import InferType
 from monailabel.tasks.infer.basic_infer import BasicInferTask
 from lib.infers.prompt_utils import normalize_ct, bbox_mask, polygon_mask, point_outline, exclude_region_mask
@@ -13,6 +14,40 @@ XY_MIN_SIZE = 96
 # point's own slice) so the frontend's merge never treats a slice nnU-Net
 # never actually looked at as "genuinely decided background" there.
 Z_MIN_SIZE = 64
+
+# Full-volume runs on the original scan (lobes, airways) are cropped to the
+# body first - nnU-Net then never spends GPU time on the air around the
+# patient. Margin kept around the body on every side, in mm.
+BODY_MARGIN_MM = 15.0
+
+
+def body_box(img):
+    """(x0, x1, y0, y1, z0, z1) voxel box of the body in `img` (sitk, CT in
+    HU) plus BODY_MARGIN_MM, or None if no body is found. The body is every
+    sizeable connected region above -500 HU (so the neck, arms and table are
+    kept, never cut) - found on a 2x-downsampled copy, which is plenty for a
+    box with a 15 mm margin. Unlike lib/preprocess.py's crop, no "mostly air"
+    slices are trimmed: at the neck the body fills only a small part of a
+    slice, and the trachea must not be cut off."""
+    import numpy as np
+    from scipy import ndimage
+
+    arr = sitk.GetArrayViewFromImage(img)[::2, ::2, ::2] > -500  # (z, y, x)
+    labeled, n = ndimage.label(arr)
+    if n == 0:
+        return None
+    sizes = np.bincount(labeled.ravel())
+    sizes[0] = 0
+    keep = sizes >= 0.05 * sizes.max()
+    keep[0] = False
+    zs, ys, xs = np.nonzero(keep[labeled])
+    size = img.GetSize()  # (x, y, z)
+    spacing = img.GetSpacing()
+    box = []
+    for axis, coords in ((0, xs), (1, ys), (2, zs)):
+        margin = int(np.ceil(BODY_MARGIN_MM / spacing[axis])) + 2  # +2: the downsampling
+        box += [max(0, int(coords.min()) * 2 - margin), min(size[axis], int(coords.max()) * 2 + 1 + margin)]
+    return tuple(box)
 
 def _trainer_class(trainer_name):
     """The nnU-Net trainer class a checkpoint names - only its
@@ -219,6 +254,7 @@ class NNUNet(BasicInferTask):
         # would require re-deriving all of those in that grid too.
         original_img = None
         bbox = None
+        body = None  # (x0, x1, y0, y1, z0, z1) of a body-cropped full-volume run
         if roi:
             bbox = self._roi_to_bbox(roi, orig_nii.shape, full_depth=full_depth)
             xmin, xmax, ymin, ymax, zmin, zmax = bbox
@@ -236,7 +272,20 @@ class NNUNet(BasicInferTask):
             preprocessed_img, original_img = preprocess_for_inference(image_path)
             sitk.WriteImage(preprocessed_img, os.path.join(in_dir, "case_0000.nii.gz"))
         else:
-            sitk.WriteImage(sitk.ReadImage(image_path), os.path.join(in_dir, "case_0000.nii.gz"))
+            # Body crop (see body_box): only the empty air around the patient
+            # goes. nnU-Net normalizes CT with fixed dataset-wide values, not
+            # per-scan statistics, so the crop doesn't change what the model
+            # sees inside the body. Off by default: it gave no speedup on typical chest CT (the body fills the image) and shifts the tile grid, which changes edge voxels slightly; request "body_crop": true turns it on.
+            img = sitk.ReadImage(image_path)
+            if request.get("body_crop", False):
+                body = body_box(img)
+            if body and body != (0, img.GetSize()[0], 0, img.GetSize()[1], 0, img.GetSize()[2]):
+                x0, x1, y0, y1, z0, z1 = body
+                log.info(f"NNUNET body crop: x[{x0}:{x1}] y[{y0}:{y1}] z[{z0}:{z1}] of {img.GetSize()}")
+                img = img[x0:x1, y0:y1, z0:z1]  # keeps physical position (origin shifts)
+            else:
+                body = None
+            sitk.WriteImage(img, os.path.join(in_dir, "case_0000.nii.gz"))
 
         # Sequential = no worker processes. predict_from_files() forks preprocessing/
         # export workers from this multi-threaded server; a fork taken while another
@@ -261,6 +310,12 @@ class NNUNet(BasicInferTask):
             pred_arr = np.asanyarray(pred_nii.dataobj).astype(np.uint8)
             arr = np.zeros(orig_nii.shape, dtype=np.uint8)
             arr[xmin:xmax, ymin:ymax, zmin:zmax] = pred_arr
+        elif body:
+            # Body-cropped full-volume run: put the crop back into a
+            # full-size (empty) labelmap.
+            x0, x1, y0, y1, z0, z1 = body
+            arr = np.zeros(sitk.ReadImage(image_path).GetSize(), dtype=np.uint8)  # (x, y, z)
+            arr[x0:x1, y0:y1, z0:z1] = sitk.GetArrayFromImage(sitk.ReadImage(result)).astype(np.uint8).transpose(2, 1, 0)
         elif original_img is None:
             # Full-volume run on the original scan: already on its grid.
             arr = sitk.GetArrayFromImage(sitk.ReadImage(result)).astype(np.uint8).transpose(2, 1, 0)

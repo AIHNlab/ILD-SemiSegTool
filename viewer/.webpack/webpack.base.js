@@ -96,6 +96,13 @@ module.exports = (env, argv, { SRC_DIR, ENTRY }) => {
     },
     cache: {
       type: 'filesystem',
+      // The cache takes node_modules as unchanging (keyed by package
+      // version), so library code changed by patches/ (patch-package) kept
+      // being served from the cache unpatched. A change to patches/ now
+      // rebuilds the cache.
+      buildDependencies: {
+        patches: [path.resolve(__dirname, '../patches') + '/'],
+      },
     },
     module: {
       noParse: [/(dicomicc)/],

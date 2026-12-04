@@ -174,6 +174,7 @@ const AutoSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
         id={tabId}
         className="tab-switch"
         defaultValue="segmentation"
+        defaultChecked
         onClick={onSelectActionTab}
       />
       <label htmlFor={tabId} className="tab-label">
