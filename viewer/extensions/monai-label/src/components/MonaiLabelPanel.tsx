@@ -17,9 +17,7 @@ import { Icon } from '@ohif/ui';
 import './MonaiLabelPanel.css';
 import AutoSegmentation from './actions/AutoSegmentation';
 import SemiSegmentation from './actions/SemiSegmentation';
-import ActiveLearning from './actions/ActiveLearning';
 import RegionalStats from './actions/RegionalStats';
-import Preprocessing from './actions/Preprocessing';
 import AirwaySplit from './actions/AirwaySplit';
 import FissureAnalysis, { FISSURE_CLASSES, LOBE_CLASSES } from './actions/FissureAnalysis';
 import MonaiLabelClient from '../services/MonaiLabelClient';
@@ -94,11 +92,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
   notification: any;
   settings;
   actions: {
-    activelearning: any;
     segmentation: any;
     semisegmentation: any;
     regionalstats: any;
-    preprocessing: any;
     airwaysplit: any;
     fissures: any;
   };
@@ -116,11 +112,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.notification = uiNotificationService;
     this.settings = React.createRef();
     this.actions = {
-      activelearning: React.createRef(),
       segmentation: React.createRef(),
       semisegmentation: React.createRef(),
       regionalstats: React.createRef(),
-      preprocessing: React.createRef(),
       airwaysplit: React.createRef(),
       fissures: React.createRef(),
     };
@@ -1310,7 +1304,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
           study_instance_uid: displaySet.StudyInstanceUID,
           series_instance_uid: displaySet.SeriesInstanceUID,
           saved_at: savedAt.toISOString(),
-          // The tabs' result tables (Preprocessing, Airway Split, ...).
+          // The tabs' result tables (Airway Split, Fissure Analysis, ...).
           results: this.savedResults(),
         },
         `save-${savedAt.getTime()}`,
@@ -1864,30 +1858,6 @@ export default class MonaiLabelPanel extends Component<any, any> {
               resetSegmentation={this.resetSegmentation}
               ensureSegmentation={this.ensureSegmentation}
               onModelUsed={this.onModelUsed}
-            />
-            <ActiveLearning
-              ref={this.actions['activelearning']}
-              tabIndex={1}
-              info={this.state.info}
-              client={this.client}
-              updateView={this.updateView}
-              setBusy={(busy: boolean) => this.setBusy('activelearning', busy)}
-              isBusy={!!this.state.busyActions['activelearning']}
-              onSelectActionTab={this.onSelectActionTab}
-              onOptionsConfig={this.onOptionsConfig}
-              getActiveViewportInfo={this.getActiveViewportInfo}
-            />
-            <Preprocessing
-              ref={this.actions['preprocessing']}
-              tabIndex={2}
-              info={this.state.info}
-              client={this.client}
-              setBusy={(busy: boolean) => this.setBusy('preprocessing', busy)}
-              isBusy={!!this.state.busyActions['preprocessing']}
-              result={this.state.results['preprocessing']}
-              onResult={(r) => this.setResult('preprocessing', r)}
-              onSelectActionTab={this.onSelectActionTab}
-              getActiveViewportInfo={this.getActiveViewportInfo}
             />
           </div>
         )}

@@ -120,7 +120,7 @@ def preprocess_ct_image(img: sitk.Image, target_spacing=(1.0, 1.0, 1.0)) -> sitk
     """Resample to isotropic spacing, then crop to the body bounding box.
 
     Shared by the batch CLI below and by backend/lib/preprocess.py (which
-    applies this to a single datastore image on demand from the OHIF panel).
+    applies it, in memory, to nnunet_ild/nnunet_lung's full-volume runs).
     """
     img = resample_to_spacing(img, target_spacing)
     ct = sitk.GetArrayFromImage(img)

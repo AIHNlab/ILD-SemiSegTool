@@ -28,9 +28,7 @@ export default class SegmentationReader {
       // below anyway (`image` comes from `.buffer`, and `.data` is deleted) -
       // but Uint16Array still runs its "byteLength must be even" check just to
       // construct a value nothing uses, which throws for any odd total voxel
-      // count. Preprocessed (cropped) volumes can have odd width/height where
-      // the original DICOM series (always 512x512xN) never did, so this only
-      // started firing once cropping existed. Uint8Array has no such
+      // count (e.g. a scan with an odd width/height). Uint8Array has no such
       // alignment requirement and matches the actual data width.
       nrrdfile.data = new Uint8Array(buffer);
       nrrdfile.buffer = buffer;

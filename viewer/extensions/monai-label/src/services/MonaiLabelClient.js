@@ -87,15 +87,6 @@ export default class MonaiLabelClient {
     );
   }
 
-  async next_sample(strategy = 'random', params = {}) {
-    const url = new URL(
-      'activelearning/' + encodeURIComponent(strategy),
-      this.server_url
-    ).toString();
-
-    return await MonaiLabelClient.api_post(url, params, null, false, 'json');
-  }
-
   async save_label(image, label, params, tag = 'final', fileName = 'label.nrrd') {
     let url = new URL('datastore/label', this.server_url);
     url.searchParams.append('image', image);
@@ -244,41 +235,6 @@ export default class MonaiLabelClient {
     url = url.toString();
 
     return await MonaiLabelClient.api_get_data(url, 'json');
-  }
-
-  // Resamples the image to 1mm isotropic spacing and crops it to the body
-  // bounding box, in place, using the functions in
-  // preprocessing/preprocess_test_ct.py (see backend/lib/preprocess.py).
-  // Every later infer() / regional_stats() call for this image sees the
-  // preprocessed volume too, since the backend overwrites its own cached
-  // copy rather than storing a separate preprocessed version.
-  async preprocess_image(image) {
-    let url = new URL('datastore/image/preprocess', this.server_url);
-    url.searchParams.append('image', image);
-    url = url.toString();
-
-    return await MonaiLabelClient.api_put(url, {}, null, false, 'json');
-  }
-
-  async is_train_running() {
-    let url = new URL('train/', this.server_url);
-    url.searchParams.append('check_if_running', 'true');
-    url = url.toString();
-
-    const response = await MonaiLabelClient.api_get(url);
-    return (
-      response && response.status === 200 && response.data.status === 'RUNNING'
-    );
-  }
-
-  async run_train(params) {
-    const url = new URL('train/', this.server_url).toString();
-    return await MonaiLabelClient.api_post(url, params, null, false, 'json');
-  }
-
-  async stop_train() {
-    const url = new URL('train/', this.server_url).toString();
-    return await MonaiLabelClient.api_delete(url);
   }
 
   static constructFormDataFromArray(params, data, name, fileName) {
