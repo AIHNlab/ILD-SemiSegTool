@@ -340,6 +340,15 @@ def wrap(inner):
 
             await _json(send, 200, run_queue.status(scope["path"][len("/run-status/"):]))
             return
+        if scope["path"].startswith("/run-cancel/") and scope["method"] == "POST":
+            # Stop one of this user's own AI runs (lib/run_queue.py cancel()).
+            from lib import run_queue
+
+            run_id = scope["path"][len("/run-cancel/"):]
+            result = run_queue.cancel(run_id, user)
+            logger.info(f"user={user} POST /run-cancel/{run_id} -> {result['state']}")
+            await _json(send, 403 if result["state"] == "forbidden" else 200, result)
+            return
         if scope["path"] == "/client-log" and scope["method"] == "POST":
             await _client_log(receive, send, user)
             return

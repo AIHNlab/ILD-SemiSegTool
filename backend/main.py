@@ -167,8 +167,16 @@ class MyApp(MONAILabelApp):
     def infer(self, request, datastore=None):
         from lib import run_queue
 
-        with run_queue.turn(request.get("run_id")):
-            result = super().infer(request, datastore)
+        from fastapi import HTTPException
+
+        from lib.user_context import current_user
+
+        try:
+            with run_queue.turn(request.get("run_id"), current_user.get()):
+                result = super().infer(request, datastore)
+        except run_queue.RunCancelled:
+            logger.info(f"Run {request.get('run_id')} ({request.get('model')}) stopped by its user")
+            raise HTTPException(status_code=409, detail="Stopped")
         # The viewer asks for results in the light run-length form
         # (lib/label_upload.py) - far less work for the browser than a gzip
         # NRRD, which matters on tablets and phones.

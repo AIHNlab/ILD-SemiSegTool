@@ -26,11 +26,27 @@ export default class MonaiLabelClient {
   // onStatus (optional) is called with {state: 'queued', ahead: N} or
   // {state: 'running'} while the request is pending: the backend runs one AI
   // job at a time (backend/lib/run_queue.py), so a run may wait for others.
-  async infer(model, image, params, result_extension = '.nrrd', output = 'image', onStatus = null) {
-    if (!onStatus) {
+  // signal (optional, an AbortController's): aborting it drops the request
+  // and asks the server to stop the run too (POST /run-cancel/<run_id>; the
+  // server only lets the run's own user stop it). The call then resolves with
+  // the aborted request's error - check signal.aborted.
+  async infer(model, image, params, result_extension = '.nrrd', output = 'image', onStatus = null, signal = null) {
+    if (!onStatus && !signal) {
       return this._infer(model, image, params, result_extension, output);
     }
     params.run_id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const cancelUrl = new URL('run-cancel/' + params.run_id, this.server_url).toString();
+    const onAbort = () => {
+      axios.post(cancelUrl).catch(e => console.warn('Could not stop the run on the server', e));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (!onStatus) {
+      try {
+        return await this._infer(model, image, params, result_extension, output, signal);
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+      }
+    }
     const statusUrl = new URL('run-status/' + params.run_id, this.server_url).toString();
     let done = false;
     let last = '';
@@ -40,7 +56,7 @@ export default class MonaiLabelClient {
         const r = await axios.get(statusUrl);
         const key = JSON.stringify(r.data);
         // `done` again: the run may have finished while this request was out.
-        if (!done && r.data.state !== 'unknown' && key !== last) {
+        if (!done && !signal?.aborted && r.data.state !== 'unknown' && key !== last) {
           last = key;
           onStatus(r.data);
         }
@@ -51,14 +67,15 @@ export default class MonaiLabelClient {
     const timer = setInterval(poll, 1000);
     setTimeout(poll, 300);
     try {
-      return await this._infer(model, image, params, result_extension, output);
+      return await this._infer(model, image, params, result_extension, output, signal);
     } finally {
       done = true;
       clearInterval(timer);
+      signal?.removeEventListener('abort', onAbort);
     }
   }
 
-  async _infer(model, image, params, result_extension, output) {
+  async _infer(model, image, params, result_extension, output, signal = null) {
     console.log('Running Infer for: ', { model, image, params, result_extension, output });
 
     let url = new URL('infer/' + encodeURIComponent(model), this.server_url);
@@ -83,7 +100,8 @@ export default class MonaiLabelClient {
       params,
       null,
       true,
-      'arraybuffer'
+      'arraybuffer',
+      signal
     );
   }
 
@@ -307,19 +325,33 @@ export default class MonaiLabelClient {
     params,
     files,
     form = true,
-    responseType = 'arraybuffer'
+    responseType = 'arraybuffer',
+    signal = null
   ) {
     const data = form
       ? MonaiLabelClient.constructFormData(params, files)
       : MonaiLabelClient.constructFormOrJsonData(params, files);
-    return MonaiLabelClient.api_post_data(url, data, responseType);
+    return MonaiLabelClient.api_post_data(url, data, responseType, signal);
   }
 
-  static api_post_data(url, data, responseType) {
+  // axios 0.21 has no `signal` option (0.22+): bridge an AbortController's
+  // signal to its older CancelToken, which drops the request on abort.
+  static cancelTokenFor(signal) {
+    const source = axios.CancelToken.source();
+    if (signal.aborted) {
+      source.cancel('Stopped');
+    } else {
+      signal.addEventListener('abort', () => source.cancel('Stopped'), { once: true });
+    }
+    return source.token;
+  }
+
+  static api_post_data(url, data, responseType, signal = null) {
     console.debug('POST:: ' + url);
     return axios
       .post(url, data, {
         responseType: responseType,
+        ...(signal ? { cancelToken: MonaiLabelClient.cancelTokenFor(signal) } : {}),
         headers: {
           accept: ['application/json', 'multipart/form-data'],
         },

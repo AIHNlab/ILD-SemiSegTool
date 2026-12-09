@@ -1055,6 +1055,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       });
     }
 
+    const stopper = new AbortController();
     const nid = notification.show({
       title: 'MONAI Label - ' + model,
       message:
@@ -1063,7 +1064,11 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
           : 'Running Annotation...',
       type: 'loading',
       autoClose: false,
+      // Stop button in the status bar: drops the current request, stops its
+      // run on the server (MonaiLabelClient.infer) and skips the rest.
+      onCancel: () => stopper.abort(),
     });
+    let applied = 0;
 
     const config = onOptionsConfig();
     const label_names = info.modelLabelNames[model];
@@ -1132,9 +1137,13 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
             prompts.length > 1
               ? `Running Annotation (${i + 1}/${prompts.length})...`
               : 'Running Annotation...'
-          )
+          ),
+          stopper.signal
         );
 
+        if (stopper.signal.aborted) {
+          break;
+        }
         if (response.status !== 200) {
           failures++;
           lastError = response;
@@ -1171,6 +1180,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
         } else {
           await updateView(response, model, label_names, true, false, -1, bounds, mode);
         }
+        applied++;
       }
 
       // Points, rectangles and freehand outlines are used up once run -
@@ -1191,6 +1201,14 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
 
       hideNotification(nid, notification);
 
+      if (stopper.signal.aborted) {
+        notification.show({
+          title: 'MONAI Label - ' + model,
+          message: applied ? `Stopped - ${applied} of ${prompts.length} prompts applied` : 'Stopped',
+          type: 'info',
+        });
+        return;
+      }
       if (failures === prompts.length) {
         notification.show({
           title: 'MONAI Label - ' + model,
@@ -1213,8 +1231,12 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
         duration: failures > 0 ? 8000 : 4000,
       });
     } catch (e) {
-      console.error('Annotation failed', e);
       hideNotification(nid, notification);
+      if (stopper.signal.aborted) {
+        notification.show({ title: 'MONAI Label - ' + model, message: 'Stopped', type: 'info' });
+        return;
+      }
+      console.error('Annotation failed', e);
       notification.show({
         title: 'MONAI Label - ' + model,
         message: `Annotation failed: ${describeError(e)}`,

@@ -7,16 +7,13 @@ const NotificationContext = createContext(null);
 
 export const useNotification = () => useContext(NotificationContext);
 
-// Loading messages (type 'loading', or ones that never close by themselves)
-// go to TaskStatusBar - one small row in the corner, VS Code-style - instead
-// of a toast over the images; a success just flashes there for a moment.
-// Errors, warnings and plain info messages are still toasts.
-const FLASH_MS = 3000;
-const HISTORY_SIZE = 20;
+// Every message goes to TaskStatusBar - small rows in the corner, VS
+// Code-style - instead of a toast window over the images: loading messages
+// as running tasks, the rest as a short-lived row (errors/warnings
+// highlighted, and counted until the details are opened).
+const FLASH_MS: Record<string, number> = { success: 3000, info: 5000, warning: 8000, error: 10000 };
+const HISTORY_SIZE = 50;
 const MERGE_MS = 1500;
-// Finished-OK tasks leave Recent after this; errors and warnings stay.
-const SUCCESS_KEEP_MS = 10000;
-const isOk = (item: FinishedTask) => item.status === 'success' || item.status === 'done';
 // Safety net: a task never closed by its caller (a loading toast used to
 // vanish by itself after 5 s) leaves the bar after this long without news.
 const STALE_MS = 10 * 60 * 1000;
@@ -34,6 +31,7 @@ const NotificationProvider = ({ children, service }) => {
   const [tasks, setTasks] = useState<RunningTask[]>([]);
   const [history, setHistory] = useState<FinishedTask[]>([]);
   const [flash, setFlash] = useState<Flash | null>(null);
+  const [unseenAlerts, setUnseenAlerts] = useState(0);
   // Mirror of tasks for the (stable) show/hide callbacks.
   const tasksRef = useRef(new Map<string, RunningTask>());
   const flashTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -42,14 +40,30 @@ const NotificationProvider = ({ children, service }) => {
     setTasks(Array.from(tasksRef.current.values()));
   }, []);
 
-  const showFlash = useCallback((next: Flash) => {
+  // duration: the caller's, if it asked for longer than the default
+  // (Infinity = stays until dismissed or the next message).
+  const showFlash = useCallback((next: Flash, duration?: number) => {
     clearTimeout(flashTimer.current);
     setFlash(next);
-    flashTimer.current = setTimeout(() => setFlash(null), FLASH_MS);
+    if (next.status === 'error' || next.status === 'warning') {
+      setUnseenAlerts((n) => n + 1);
+    }
+    const base = FLASH_MS[next.status] ?? FLASH_MS.info;
+    const ms = Math.max(base, typeof duration === 'number' && Number.isFinite(duration) ? duration : base);
+    if (duration !== Infinity) {
+      flashTimer.current = setTimeout(() => setFlash(null), ms);
+    }
   }, []);
 
+  const dismissFlash = useCallback(() => {
+    clearTimeout(flashTimer.current);
+    setFlash(null);
+  }, []);
+
+  const markSeen = useCallback(() => setUnseenAlerts(0), []);
+
   const upsertTask = useCallback(
-    (id: string, title: string, message: string) => {
+    (id: string, title: string, message: string, onCancel?: () => void) => {
       const now = Date.now();
       const prev = tasksRef.current.get(id);
       tasksRef.current.set(id, {
@@ -58,6 +72,9 @@ const NotificationProvider = ({ children, service }) => {
         message: typeof message === 'string' ? message : prev?.message || '',
         started: prev?.started ?? now,
         updated: now,
+        // Progress updates re-show the task without onCancel: keep the first one.
+        onCancel: typeof onCancel === 'function' ? onCancel : prev?.onCancel,
+        cancelling: prev?.cancelling,
       });
       publishTasks();
     },
@@ -69,7 +86,7 @@ const NotificationProvider = ({ children, service }) => {
     (id: string | null, status: FinishedTask['status'], title?: string, message?: string) => {
       const task = id != null ? tasksRef.current.get(id) : undefined;
       if (task) {
-        tasksRef.current.delete(id);
+        tasksRef.current.delete(task.id);
         publishTasks();
       }
       if (!task && status === 'done') {
@@ -102,8 +119,27 @@ const NotificationProvider = ({ children, service }) => {
     [publishTasks]
   );
 
+  // The Stop button of a running task (show({..., onCancel})): calls the
+  // caller's onCancel once and marks the task "Stopping..." until it ends.
+  const cancelTask = useCallback(
+    (id: string) => {
+      const task = tasksRef.current.get(id);
+      if (!task?.onCancel || task.cancelling) {
+        return;
+      }
+      tasksRef.current.set(id, { ...task, cancelling: true, updated: Date.now() });
+      publishTasks();
+      try {
+        task.onCancel();
+      } catch (e) {
+        console.error('Stopping the task failed', e);
+      }
+    },
+    [publishTasks]
+  );
+
   const show = useCallback(options => {
-    const { id, title, message, duration, position, type, promise, autoClose } = {
+    const { id, title, message, duration, position, type, promise, autoClose, onCancel } = {
       ...DEFAULT_OPTIONS,
       ...options,
     };
@@ -120,7 +156,7 @@ const NotificationProvider = ({ children, service }) => {
         (err: unknown) => {
           const text = typeof message === 'function' ? message(err) : message;
           finishTask(taskId, 'error', title || 'Error', text);
-          toast.error(title || 'Error', { duration, position, description: text });
+          showFlash({ title: title || 'Error', message: text, status: 'error' }, duration);
         }
       );
       return taskId;
@@ -130,7 +166,7 @@ const NotificationProvider = ({ children, service }) => {
       type === 'loading' || (type === 'info' && (autoClose === false || duration === Infinity));
     if (isLoading) {
       const taskId = id ?? `task-${++taskCounter}`;
-      upsertTask(taskId, title, message);
+      upsertTask(taskId, title, message, onCancel);
       if (id != null) {
         toast.dismiss(id);
       }
@@ -146,19 +182,14 @@ const NotificationProvider = ({ children, service }) => {
       return id ?? `note-${++taskCounter}`;
     }
 
-    if (type === 'error' || type === 'warning') {
-      finishTask(id ?? null, type, title, message);
-    } else if (id != null && tasksRef.current.has(id)) {
-      finishTask(id, 'done');
+    // error / warning / info
+    const status = type === 'error' || type === 'warning' ? type : 'info';
+    finishTask(id ?? null, status, title, typeof message === 'string' ? message : '');
+    showFlash({ title, message: typeof message === 'string' ? message : '', status }, duration);
+    if (id != null) {
+      toast.dismiss(id);
     }
-
-    // Same id as a toast still on screen = update it in place (sonner).
-    return toast[type](title, {
-      ...(id != null ? { id } : {}),
-      duration,
-      position,
-      description: message,
-    });
+    return id ?? `note-${++taskCounter}`;
   }, []);
 
   const hide = useCallback(id => {
@@ -185,21 +216,6 @@ const NotificationProvider = ({ children, service }) => {
 
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 
-  const hasOk = history.some(isOk);
-  useEffect(() => {
-    if (!hasOk) {
-      return;
-    }
-    const timer = setInterval(() => {
-      const now = Date.now();
-      setHistory((prev) => {
-        const kept = prev.filter((item) => !isOk(item) || now - item.finished < SUCCESS_KEEP_MS);
-        return kept.length === prev.length ? prev : kept;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [hasOk]);
-
   useEffect(() => {
     if (!tasks.length) {
       return;
@@ -217,7 +233,7 @@ const NotificationProvider = ({ children, service }) => {
 
   return (
     <NotificationContext.Provider value={{ show, hide, hideAll }}>
-      {/* Toasts sit above the task row. */}
+      {/* Only for code that calls sonner's toast() directly. */}
       <Toaster
         position="bottom-right"
         offset="40px"
@@ -226,7 +242,11 @@ const NotificationProvider = ({ children, service }) => {
         tasks={tasks}
         history={history}
         flash={flash}
+        unseenAlerts={unseenAlerts}
         onClearHistory={() => setHistory([])}
+        onDismissFlash={dismissFlash}
+        onCancelTask={cancelTask}
+        onOpened={markSeen}
       />
       {children}
     </NotificationContext.Provider>

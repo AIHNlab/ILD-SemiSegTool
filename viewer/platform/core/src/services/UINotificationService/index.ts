@@ -73,8 +73,12 @@ class UINotificationService {
     promise,
     promiseMessages,
     id,
+    onCancel,
   }: {
     id?: string;
+    // A running ('loading') task with this gets a Stop button in the status
+    // bar (ui-next TaskStatusBar); called once when it is pressed.
+    onCancel?: () => void;
     title: string;
     message: string | ((data?: any) => string);
     duration?: number;
@@ -149,6 +153,7 @@ class UINotificationService {
       position,
       type,
       autoClose,
+      onCancel,
     });
   }
 }

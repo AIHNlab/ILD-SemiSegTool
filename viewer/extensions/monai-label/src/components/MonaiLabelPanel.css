@@ -89,7 +89,7 @@ limitations under the License.
   padding: 0 1em;
   background: #000;
   transition: all 0.35s;
-  width: 90%;
+  width: auto; /* fill the panel (was 90%, which left a gap on the right) */
   font-size: small;
   color: #fff;
 }

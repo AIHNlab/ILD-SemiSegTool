@@ -82,11 +82,15 @@ const AutoSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       return;
     }
 
+    // Stop button in the status bar: drops the request and stops the run on
+    // the server (MonaiLabelClient.infer).
+    const stopper = new AbortController();
     const nid = notification.show({
       title: 'MONAI Label - ' + model,
       message: 'Running Auto-Segmentation...',
       type: 'loading',
       autoClose: false,
+      onCancel: () => stopper.abort(),
     });
 
     const config = onOptionsConfig();
@@ -121,10 +125,15 @@ const AutoSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
     try {
       const response = await props.client().infer(
         model, displaySet.SeriesInstanceUID, params, undefined, undefined,
-        runStatusUpdater(notification, nid, 'MONAI Label - ' + model, 'Running Auto-Segmentation...')
+        runStatusUpdater(notification, nid, 'MONAI Label - ' + model, 'Running Auto-Segmentation...'),
+        stopper.signal
       );
 
       hideNotification(nid, notification);
+      if (stopper.signal.aborted) {
+        notification.show({ title: 'MONAI Label - ' + model, message: 'Stopped', type: 'info' });
+        return;
+      }
       if (response.status !== 200) {
         console.error('Auto-Segmentation inference failed', response);
         notification.show({
@@ -146,8 +155,12 @@ const AutoSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       updateView(response, model, label_names);
       onModelUsed?.(model);
     } catch (e) {
-      console.error('Auto-Segmentation inference failed', e);
       hideNotification(nid, notification);
+      if (stopper.signal.aborted) {
+        notification.show({ title: 'MONAI Label - ' + model, message: 'Stopped', type: 'info' });
+        return;
+      }
+      console.error('Auto-Segmentation inference failed', e);
       notification.show({
         title: 'MONAI Label - ' + model,
         message: `Segmentation failed: ${describeError(e)}`,
