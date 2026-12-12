@@ -13,6 +13,7 @@ limitations under the License.
 
 import React, { forwardRef, useImperativeHandle, useState } from 'react';
 import { useActionTab, ActionTabProps } from './useActionTab';
+import { SectionSummary } from './SectionBits';
 import { hideNotification, describeError, getLabelColor } from '../../utils/GenericUtils';
 import { currentSegmentsInfo } from '../../utils/SegUtils';
 import './BaseTab.css';
@@ -38,6 +39,62 @@ function classColor(name: string): string {
   }
   const { r, g, b } = getLabelColor(name);
   return `rgb(${r}, ${g}, ${b})`;
+}
+
+// "Peripheral" = lung within this distance (mm) of the lung surface; the
+// rest is "central". Commercial ILD tools let users pick 5-25 mm; 20 mm is
+// the server's default. Remembered in this browser.
+const BAND_CHOICES = [5, 10, 15, 20, 25];
+const DEFAULT_BAND_MM = 20;
+const BAND_STORAGE_KEY = 'ild.regionalStats.peripheralMm';
+
+function loadBandMm(): number {
+  try {
+    const v = Number(window.localStorage.getItem(BAND_STORAGE_KEY));
+    return BAND_CHOICES.includes(v) ? v : DEFAULT_BAND_MM;
+  } catch {
+    return DEFAULT_BAND_MM;
+  }
+}
+
+// The band picker: a row of mm buttons, a small cross-section sketch whose
+// outer ring grows with the choice, and one line saying what it means.
+function PeripheralBandPicker({ value, onChange, disabled }) {
+  // Sketch: lung outline (r=20) with the peripheral ring drawn to scale
+  // against 25 mm = 10 px.
+  const ring = (value / 25) * 10;
+  return (
+    <div className="peripheralBand">
+      <svg className="peripheralBandSketch" viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="24" r={20 - ring / 2} fill="none" stroke="#5acce6" strokeOpacity="0.55" strokeWidth={ring} />
+        <circle cx="24" cy="24" r="20" fill="none" stroke="#cdd" strokeWidth="1.2" />
+      </svg>
+      <div className="peripheralBandBody">
+        <div className="peripheralBandTitle">Peripheral band</div>
+        <div className="peripheralBandChoices" role="radiogroup" aria-label="Peripheral band depth">
+          {BAND_CHOICES.map((mm) => (
+            <button
+              key={mm}
+              type="button"
+              role="radio"
+              aria-checked={value === mm}
+              className={`peripheralBandChoice ${value === mm ? 'active' : ''}`}
+              disabled={disabled}
+              onClick={() => onChange(mm)}
+              title={`Peripheral = the outer ${mm} mm under the lung surface`}
+            >
+              {mm}
+            </button>
+          ))}
+          <span className="peripheralBandUnit">mm</span>
+        </div>
+        <div className="peripheralBandHint">
+          Outer {value} mm under the lung surface counts as peripheral
+          {value === DEFAULT_BAND_MM ? ' (default)' : ''}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function formatPercent(value: number | null) {
@@ -77,13 +134,24 @@ function RegionBar({ classPercent, columns }) {
   );
 }
 
-function RegionRow({ region, columns, expanded, onToggle }) {
+function RegionRow({ region, columns, expanded, onToggle, bandMm }) {
   const isEmpty = !region.lung_volume_ml;
   return (
     <div className="regionalStatsRegionRow">
       <div className="regionalStatsRegionHeader clickable-row" onClick={onToggle}>
         <span className="regionalStatsChevron">{expanded ? '▾' : '▸'}</span>
-        <span className="regionalStatsRegionLabel">{cap(region.depth)}</span>
+        <span
+          className="regionalStatsRegionLabel"
+          title={
+            bandMm
+              ? region.depth === 'peripheral'
+                ? `Within ${bandMm} mm of the lung surface`
+                : `Deeper than ${bandMm} mm from the lung surface`
+              : undefined
+          }
+        >
+          {cap(region.depth)}
+        </span>
         {isEmpty ? (
           <div className="regionalStatsBarEmpty" title="No lung tissue in this region" />
         ) : (
@@ -130,6 +198,7 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
   // Absent/true = visible; only explicit `false` entries hide a class - lets
   // a fresh compute show everything without pre-populating this per class.
   const [hiddenClasses, setHiddenClasses] = useState<Record<string, boolean>>({});
+  const [bandMm, setBandMm] = useState<number>(loadBandMm);
 
   // Same no-op transition handling as the other action tabs (e.g.
   // AutoSegmentation) - MonaiLabelPanel calls these unconditionally when the
@@ -139,7 +208,7 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
     onLeaveActionTab: () => {},
   }));
 
-  const onCompute = async () => {
+  const onCompute = async (mm: number = bandMm) => {
     const { displaySet } = getActiveViewportInfo();
     if (!displaySet) {
       return;
@@ -154,7 +223,7 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
 
     setBusy(true);
     try {
-      const response = await props.client().regional_stats(displaySet.SeriesInstanceUID);
+      const response = await props.client().regional_stats(displaySet.SeriesInstanceUID, mm);
       hideNotification(nid, notification);
 
       if (!response || response.status !== 200) {
@@ -168,8 +237,11 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
       }
 
       setResult(response.data);
-      setExpanded({});
-      setHiddenClasses({});
+      // Keep the open rows and class filter when only the band changed.
+      if (mm === bandMm && !result) {
+        setExpanded({});
+        setHiddenClasses({});
+      }
     } catch (e) {
       hideNotification(nid, notification);
       notification.show({
@@ -183,6 +255,23 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
     }
   };
 
+  // Picking a band re-runs the stats straight away if some are on screen
+  // (nothing to compare otherwise - Compute uses the choice).
+  const onBandChange = (mm: number) => {
+    if (mm === bandMm) {
+      return;
+    }
+    setBandMm(mm);
+    try {
+      window.localStorage.setItem(BAND_STORAGE_KEY, String(mm));
+    } catch {
+      // private mode etc. - just not remembered
+    }
+    if (result && !isBusy) {
+      onCompute(mm);
+    }
+  };
+  const resultMm = result?.peripheral_distance_mm;
   const columns = result?.regions?.length ? Object.keys(result.regions[0].class_percent) : [];
   const visibleColumns = columns.filter((name) => !hiddenClasses[name]);
 
@@ -232,21 +321,31 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
           Regional Stats
           {isBusy && <span className="tabBusyIndicator" title="Computing…" />}
         </span>
+        <SectionSummary
+          text={isBusy ? 'computing…' : result ? `done · ${result.peripheral_distance_mm} mm` : null}
+          tone={result && !isBusy ? 'ok' : undefined}
+        />
       </label>
       <div className="tab-content">
         <p style={{ fontSize: 'smaller' }}>
           Combines the latest saved lung + ILD-class segmentations into
           12-region (side / zone / depth) volumetric statistics.
         </p>
-        <button className="actionButton" onClick={onCompute} disabled={isBusy}>
-          Compute Regional Stats
+        <PeripheralBandPicker value={bandMm} onChange={onBandChange} disabled={isBusy} />
+        <button className="actionButton" onClick={() => onCompute()} disabled={isBusy}>
+          {isBusy ? 'Computing…' : result ? 'Recompute Regional Stats' : 'Compute Regional Stats'}
         </button>
         {result && (
           <>
             <p className="regionalStatsCaption">
               Lung saved <b>{result.lung_saved_at}</b>, ILD saved <b>{result.ild_saved_at}</b>
-              &nbsp;(peripheral&nbsp;≤&nbsp;{result.peripheral_distance_mm}mm)
+              &nbsp;· peripheral = outer&nbsp;<b>{resultMm}&nbsp;mm</b>
             </p>
+            {resultMm !== undefined && Number(resultMm) !== bandMm && !isBusy && (
+              <p className="regionalStatsStaleWarning">
+                These results use a {resultMm} mm band - press Recompute for {bandMm} mm.
+              </p>
+            )}
             {result.stale_pairing_warning && (
               <p className="regionalStatsStaleWarning">
                 ⚠ Lung/ILD saves are far apart in time — may not be a matched pair.
@@ -264,7 +363,7 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
                 <table className="optionsTable">
                   <thead>
                     <tr>
-                      <th>Region</th>
+                      <th title={resultMm ? `Peripheral = outer ${resultMm} mm` : undefined}>Region</th>
                       <th>Lung Vol (mL)</th>
                       {visibleColumns.map((c) => (
                         <th key={c}>{cap(c)}</th>
@@ -307,6 +406,7 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
                                 columns={visibleColumns}
                                 expanded={!!expanded[key]}
                                 onToggle={() => toggleRegion(key)}
+                                bandMm={resultMm}
                               />
                             );
                           })}

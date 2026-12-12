@@ -241,6 +241,58 @@ async def _fissure_analysis(scope, receive, send, user):
     logger.info(f"user={user} POST /fissures/analyse -> 200 in {time.monotonic() - start:.1f}s")
 
 
+async def _lung_density(scope, receive, send, user):
+    """POST /density/analyse?image=<image id>: the body is the viewer's lung
+    mask, run-length encoded (1 = lung, 2..6 = lobes, 7 = airway; optionally
+    gzipped), and the X-Geometry header its {sizes, spacing, direction,
+    origin} as JSON. The scan's CT comes from the user's datastore. Answers
+    with the density numbers as JSON. See lib/lung_density.py."""
+    from urllib.parse import parse_qs
+
+    import anyio
+
+    image = (parse_qs(scope.get("query_string", b"").decode("latin-1")).get("image") or [""])[0]
+    geometry_raw = dict(scope.get("headers", [])).get(b"x-geometry", b"")
+    chunks = []
+    while True:
+        message = await receive()
+        chunks.append(message.get("body", b""))
+        if not message.get("more_body"):
+            break
+    body = b"".join(chunks)
+    start = time.monotonic()
+    try:
+        geometry = json.loads(geometry_raw.decode("latin-1") or "{}")
+        if not image:
+            raise ValueError("no image given")
+
+        def work():
+            from monailabel.interfaces.utils.app import app_instance
+
+            from lib.lung_density import analyse_density
+
+            token = current_user.set(user)  # this user's own datastore
+            try:
+                ct_path = app_instance().datastore().get_image_uri(image)
+            finally:
+                current_user.reset(token)
+            if not ct_path:
+                raise ValueError("this scan's CT is not available on the server - open it once with an AI model first")
+            return analyse_density(body, geometry, ct_path)
+
+        result = await anyio.to_thread.run_sync(work)
+    except (ValueError, KeyError, TypeError) as e:  # bad input, no lung, ...
+        logger.info(f"user={user} POST /density/analyse -> 422: {e}")
+        await _json(send, 422, {"detail": str(e)})
+        return
+    except Exception as e:
+        logger.exception(f"user={user} POST /density/analyse failed")
+        await _json(send, 500, {"detail": f"Lung density failed: {e}"})
+        return
+    await _json(send, 200, result)
+    logger.info(f"user={user} POST /density/analyse -> 200 in {time.monotonic() - start:.1f}s")
+
+
 async def _nifti_import(scope, receive, send, user):
     """POST /nifti/import?name=<file name>: the body is a .nii or .nii.gz file;
     it is converted to a DICOM CT series and stored in the user's own Orthanc
@@ -340,6 +392,13 @@ def wrap(inner):
 
             await _json(send, 200, run_queue.status(scope["path"][len("/run-status/"):]))
             return
+        if scope["path"] == "/runs" and scope["method"] == "GET":
+            # This user's queued/running AI runs (lib/run_queue.py runs_of()) -
+            # a reloaded viewer picks up the runs its previous page started.
+            from lib import run_queue
+
+            await _json(send, 200, run_queue.runs_of(user))
+            return
         if scope["path"].startswith("/run-cancel/") and scope["method"] == "POST":
             # Stop one of this user's own AI runs (lib/run_queue.py cancel()).
             from lib import run_queue
@@ -357,6 +416,9 @@ def wrap(inner):
             return
         if scope["path"] == "/fissures/analyse" and scope["method"] == "POST":
             await _fissure_analysis(scope, receive, send, user)
+            return
+        if scope["path"] == "/density/analyse" and scope["method"] == "POST":
+            await _lung_density(scope, receive, send, user)
             return
         if scope["path"] == "/airways/split" and scope["method"] == "POST":
             await _airway_split(scope, receive, send, user)

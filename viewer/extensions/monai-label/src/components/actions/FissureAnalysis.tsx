@@ -5,6 +5,7 @@
 // MonaiLabelPanel.analyseFissures sends the lobes and draws the result.
 
 import React, { forwardRef, useImperativeHandle, useState } from 'react';
+import { ClassList, Needs, SectionSummary } from './SectionBits';
 import { useActionTab, ActionTabProps } from './useActionTab';
 import { getLabelColor } from '../../utils/GenericUtils';
 import './BaseTab.css';
@@ -191,12 +192,17 @@ const FissureAnalysis = forwardRef<any, FissureAnalysisProps>((props, ref) => {
           Fissure Analysis
           {isBusy && <span className="tabBusyIndicator" title="Running…" />}
         </span>
+        <SectionSummary
+          text={isBusy ? 'analysing…' : result ? `${RESULT_KEYS.filter((k) => result.fissures?.[k]).length} of 3 measured` : null}
+          tone={result && !isBusy ? 'ok' : undefined}
+        />
       </label>
       <div className="tab-content">
-        <p style={{ fontSize: 'smaller' }}>
-          Detects the fissures between the lobes (run <b>nnunet_lobes</b> first) and measures
-          their completeness.
-        </p>
+        <p style={{ fontSize: 'smaller' }}>Detects the fissures between the lobes and measures how complete each one is.</p>
+        <Needs
+          items={LOBE_CLASSES.map((label) => ({ label: label.match(/\((\w+)\)/)?.[1] || label, classes: [label], model: 'nnunet_lobes' }))}
+          present={props.presentClasses ?? null}
+        />
         <label
           className="fissureOption"
           title="Resample the CT and lobes to 0.7 mm cubes before measuring, so the metrics don't depend on the slice spacing. Recommended."
@@ -208,25 +214,12 @@ const FissureAnalysis = forwardRef<any, FissureAnalysisProps>((props, ref) => {
           {isBusy ? <span className="airwaySplitSpinner" /> : <AnalyseIcon />}
           <span>{isBusy ? 'Analysing…' : 'Analyse Fissures'}</span>
         </button>
-        <div className="optionsTableContainer">
-          <hr />
-          <p>Classes:</p>
-          <hr />
-          <div className="bodyTableContainer">
-            <table className="optionsTable">
-              <tbody>
-                {FISSURE_CLASSES.map((label) => (
-                  <tr key={label}>
-                    <td>
-                      <span className="segColor" style={{ backgroundColor: color(label) }} />
-                    </td>
-                    <td>{label}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <ClassList
+          title="Makes"
+          classes={FISSURE_CLASSES.map((label) => ({ label }))}
+          present={props.presentClasses ?? null}
+          servicesManager={props.servicesManager}
+        />
         {result && (
           <div className="preprocessStats airwayStats">
             {result.isotropic === false && (

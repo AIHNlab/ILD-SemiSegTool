@@ -15,6 +15,7 @@ import React, { forwardRef, useImperativeHandle, useState } from 'react';
 import { cache } from '@cornerstonejs/core';
 import ModelSelector from '../ModelSelector';
 import { useActionTab, ActionTabProps } from './useActionTab';
+import { ClassList, SectionSummary } from './SectionBits';
 import { hideNotification, getLabelColor, describeError, runStatusUpdater } from '../../utils/GenericUtils';
 import { showVolumeLoadProgress } from '../../utils/volumeLoadProgress';
 
@@ -195,6 +196,7 @@ const AutoSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
           Auto-Segmentation
           {isBusy && <span className="tabBusyIndicator" title="Running…" />}
         </span>
+        <SectionSummary text={isBusy ? `running ${model || ''}` : model} />
       </label>
       <div className="tab-content">
         <ModelSelector
@@ -213,30 +215,12 @@ const AutoSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
             </div>
           }
         />
-        {labels.length > 0 && (
-          <div className="optionsTableContainer">
-            <hr />
-            <p>Classes:</p>
-            <hr />
-            <div className="bodyTableContainer">
-              <table className="optionsTable">
-                <tbody>
-                  {labels.map((label) => (
-                    <tr key={label}>
-                      <td>
-                        <span
-                          className="segColor"
-                          style={{ backgroundColor: segColorToRgb(label) }}
-                        />
-                      </td>
-                      <td>{label}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+        <ClassList
+          title="This model segments"
+          classes={labels.map((label) => ({ label }))}
+          present={props.presentClasses ?? null}
+          servicesManager={props.servicesManager}
+        />
       </div>
     </div>
   );

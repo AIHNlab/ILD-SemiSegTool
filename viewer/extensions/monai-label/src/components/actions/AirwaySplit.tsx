@@ -5,6 +5,7 @@
 // airway voxels and writes the result back as one undo step.
 
 import React, { forwardRef, useImperativeHandle } from 'react';
+import { ClassList, Needs, SectionSummary } from './SectionBits';
 import { useActionTab, ActionTabProps } from './useActionTab';
 import { getLabelColor } from '../../utils/GenericUtils';
 import './BaseTab.css';
@@ -92,34 +93,24 @@ const AirwaySplit = forwardRef<any, AirwaySplitProps>((props, ref) => {
           Airway Split
           {isBusy && <span className="tabBusyIndicator" title="Running…" />}
         </span>
+        <SectionSummary
+          text={isBusy ? 'splitting…' : result?.trachea_length_mm != null ? `trachea ${result.trachea_length_mm} mm` : result ? 'done' : null}
+          tone={result && !isBusy ? 'ok' : undefined}
+        />
       </label>
       <div className="tab-content">
-        <p style={{ fontSize: 'smaller' }}>
-          Splits the airways (run <b>nnunet_airways</b> first) into trachea and bronchi.
-        </p>
+        <p style={{ fontSize: 'smaller' }}>Splits the airways into trachea and bronchi, and measures the trachea.</p>
+        <Needs items={[{ label: 'Airway', classes: ['airway', 'trachea', 'bronchi'], model: 'nnunet_airways' }]} present={props.presentClasses ?? null} />
         <button className="airwaySplitButton" onClick={run} disabled={isBusy}>
           {isBusy ? <span className="airwaySplitSpinner" /> : <SplitIcon />}
           <span>{isBusy ? 'Splitting…' : 'Split Airways'}</span>
         </button>
-        <div className="optionsTableContainer">
-          <hr />
-          <p>Classes:</p>
-          <hr />
-          <div className="bodyTableContainer">
-            <table className="optionsTable">
-              <tbody>
-                {CLASSES.map(([label, name]) => (
-                  <tr key={label}>
-                    <td>
-                      <span className="segColor" style={{ backgroundColor: color(label) }} />
-                    </td>
-                    <td>{name}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <ClassList
+          title="Makes"
+          classes={CLASSES.map(([label, name]) => ({ label, name }))}
+          present={props.presentClasses ?? null}
+          servicesManager={props.servicesManager}
+        />
         {result && (
           <div className="preprocessStats airwayStats">
             {rows(result).map(([label, value]) => (

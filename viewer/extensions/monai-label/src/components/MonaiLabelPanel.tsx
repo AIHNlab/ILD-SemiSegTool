@@ -18,10 +18,11 @@ import './MonaiLabelPanel.css';
 import AutoSegmentation from './actions/AutoSegmentation';
 import SemiSegmentation from './actions/SemiSegmentation';
 import RegionalStats from './actions/RegionalStats';
+import LungDensity from './actions/LungDensity';
 import AirwaySplit from './actions/AirwaySplit';
 import FissureAnalysis, { FISSURE_CLASSES, LOBE_CLASSES } from './actions/FissureAnalysis';
 import MonaiLabelClient from '../services/MonaiLabelClient';
-import { hideNotification, getLabelColor, describeError } from '../utils/GenericUtils';
+import { hideNotification, getLabelColor, describeError, runStatusUpdater } from '../utils/GenericUtils';
 import { Enums } from '@cornerstonejs/tools';
 import { cache } from '@cornerstonejs/core';
 import * as cornerstone from '@cornerstonejs/core';
@@ -34,8 +35,12 @@ import SettingsTable from './SettingsTable';
 import * as cornerstoneTools from '@cornerstonejs/tools';
 import optionsInputDialog from './OptionsInputDialog';
 import saveSegmentationDialog from './SaveSegmentationDialog';
-import loadSegmentationDialog, { SavedSegmentation } from './LoadSegmentationDialog';
+import loadSegmentationDialog, { SavedSegmentation, StudyDicomSeg } from './LoadSegmentationDialog';
 import SurfaceOpacity from './SurfaceOpacity';
+import exportDicomSegDialog from './ExportDicomSegDialog';
+import { buildDicomSeg, dicomSegBlob } from '../utils/dicomSegExport';
+import { readDicomSeg, matchSegmentsToClasses, decodeDicomSegToVolume, frameSlices } from '../utils/dicomSegImport';
+import { DicomMetadataStore } from '@ohif/core';
 
 // Feather-style "box" icon - the 3D opacity box.
 const CubeIcon = () => (
@@ -44,6 +49,19 @@ const CubeIcon = () => (
     <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
     <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
     <line x1="12" y1="22.08" x2="12" y2="12" />
+  </svg>
+);
+
+// A file with an arrow leaving it - export as a DICOM file (unlike the
+// Save / Load tray arrows next to it).
+const ExportIcon = () => (
+  <svg viewBox="0 0 24 24" width="20px" height="20px" fill="none" stroke="currentColor"
+    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7" />
+    <path d="M14 3v5h5" />
+    <path d="M19 8v3" />
+    <line x1="11" y1="16" x2="22" y2="16" />
+    <polyline points="19 13 22 16 19 19" />
   </svg>
 );
 
@@ -97,6 +115,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
     regionalstats: any;
     airwaysplit: any;
     fissures: any;
+    density: any;
   };
   serverURI = 'http://127.0.0.1:8000';
   // Tracked purely for the Save Segmentation dialog's auto-filled "Model"
@@ -117,6 +136,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       regionalstats: React.createRef(),
       airwaysplit: React.createRef(),
       fissures: React.createRef(),
+      density: React.createRef(),
     };
 
     this.state = {
@@ -131,6 +151,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
       // a saved segmentation and restored when that save is loaded.
       results: {},
       showOpacity: false, // the 3D opacity box (header cube icon)
+      // Names of the classes with voxels in the segmentation now (null =
+      // not checked yet) - the sections' class lists and "Needs" use it.
+      presentClasses: null,
     };
   }
 
@@ -237,6 +260,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       type: 'success',
       duration: 2000,
     });
+    this.watchServerRuns();
 
     const all_models = response.data.models;
     const all_model_names = Object.keys(all_models);
@@ -629,6 +653,99 @@ export default class MonaiLabelPanel extends Component<any, any> {
     }
   };
 
+  // Lung Density tab: sends the lung (every lung / ILD / lobe class - the ILD
+  // model paints over the lung, it's all still lung), the lobes and the
+  // trachea to the server, which measures the CT under them (backend
+  // lib/lung_density.py). Nothing is drawn. Resolves to the results plus the
+  // scan's kernel / slice thickness / contrast for the tab's quality flags,
+  // or null on failure (reported here).
+  analyseDensity = async () => {
+    const fail = (message) => {
+      this.notification.show({ title: 'Lung Density', message, type: 'error', duration: 10000 });
+      return null;
+    };
+    await this.ensureSegmentation();
+    const volume = this.labelmapVolume();
+    const { displaySet } = this.getActiveViewportInfo();
+    if (!volume || !displaySet) {
+      return fail('Open a scan and run a lung model first.');
+    }
+    const { info } = currentSegmentsInfo(this.props.servicesManager.services.segmentationService);
+    const modelLabels = this.state.info?.modelLabelNames || {};
+    const lungNames = new Set<string>(FISSURE_CLASSES);
+    Object.entries(modelLabels).forEach(([model, names]: [string, string[]]) => {
+      if (/lung|ild|lobe/i.test(model)) {
+        names.forEach((n) => lungNames.add(n));
+      }
+    });
+    ['airway', 'trachea', 'bronchi'].forEach((n) => lungNames.delete(n));
+    const code = new Uint8Array(256);
+    lungNames.forEach((name) => {
+      const i = info[name]?.segmentIndex;
+      if (i) {
+        code[i] = 1;
+      }
+    });
+    LOBE_CLASSES.forEach((name, k) => {
+      const i = info[name]?.segmentIndex;
+      if (i) {
+        code[i] = 2 + k; // LUL, LLL, RUL, RML, RLL -> 2..6
+      }
+    });
+    if (info.trachea?.segmentIndex) {
+      code[info.trachea.segmentIndex] = 7;
+    }
+    if (info.airway?.segmentIndex) {
+      code[info.airway.segmentIndex] = 8;
+    }
+    const data = copyLabelmap(volume);
+    const mask = new Uint8Array(data.length);
+    let lungVoxels = 0;
+    for (let i = 0; i < data.length; i++) {
+      const c = code[data[i]];
+      mask[i] = c;
+      if (c >= 1 && c <= 6) {
+        lungVoxels++;
+      }
+    }
+    if (!lungVoxels) {
+      return fail('No lung segmentation to measure - run nnunet_lung, nnunet_ild or nnunet_lobes (Auto-Segmentation) or load a saved one first.');
+    }
+
+    const nid = `density-${Date.now()}`;
+    this.notification.show({ id: nid, title: 'Lung Density', message: 'Measuring lung density...', type: 'loading' });
+    try {
+      const body = await compressIfSupported(new Blob(encodeLabelmap(mask).parts));
+      const response = await this.client().analyse_density(displaySet.SeriesInstanceUID, body, {
+        sizes: Array.from(volume.dimensions),
+        spacing: Array.from(volume.spacing),
+        direction: Array.from(volume.direction),
+        origin: Array.from(volume.origin),
+      });
+      this.notification.hide(nid);
+      if (response?.status !== 200) {
+        return fail(`Could not measure the lung density: ${response?.response?.data?.detail || describeError(response)}`);
+      }
+      this.notification.show({ title: 'Lung Density', message: 'Lung density measured', type: 'success', duration: 3000 });
+      const first = displaySet.instances?.[0] || {};
+      const kernel = [].concat(first.ConvolutionKernel ?? []).filter((k) => k != null && k !== '').join('\\');
+      const thickness = parseFloat([].concat(first.SliceThickness ?? [])[0]);
+      const contrast = [].concat(first.ContrastBolusAgent ?? []).filter(Boolean).join(' ');
+      return {
+        ...response.data,
+        scan: {
+          sliceThicknessMm: Number.isFinite(thickness) ? thickness : volume.spacing[2],
+          kernel: kernel || null,
+          contrast: contrast || null,
+        },
+        measuredAt: new Date().toISOString(),
+      };
+    } catch (e) {
+      this.notification.hide(nid);
+      return fail(`Could not measure the lung density: ${describeError(e)}`);
+    }
+  };
+
   // With a 3D view open, its surfaces are built after a load (in a worker,
   // class by class - seconds to a minute). Shows a loading message until
   // they're drawn: some surface is there and no new one came for 2 s (at most
@@ -955,8 +1072,38 @@ export default class MonaiLabelPanel extends Component<any, any> {
     );
   };
 
+  // Keeps state.presentClasses up to date: rechecked shortly after the
+  // segmentation changes (a brush stroke, a model result, a load) - one pass
+  // over the labelmap, not one per event.
+  private presentTimer = null;
+  private presentEvents = [];
+  refreshPresentClasses = () => {
+    clearTimeout(this.presentTimer);
+    this.presentTimer = setTimeout(() => {
+      if (this.unmounted) {
+        return;
+      }
+      try {
+        const volume = this.labelmapVolume();
+        const seen = volume ? presentSegmentValues(volume) : null;
+        const { info } = currentSegmentsInfo(this.props.servicesManager.services.segmentationService);
+        const names = seen ? Object.keys(info).filter((name) => seen[info[name].segmentIndex]).sort() : [];
+        const prev = this.state.presentClasses;
+        if (!prev || prev.join('\n') !== names.join('\n')) {
+          this.setState({ presentClasses: names });
+        }
+      } catch (err) {
+        console.warn('Could not check which classes are segmented', err);
+      }
+    }, 700);
+  };
+
   async componentDidMount() {
     this.watchViewports();
+    const E = cornerstoneTools.Enums.Events;
+    this.presentEvents = [E.SEGMENTATION_DATA_MODIFIED, E.SEGMENTATION_MODIFIED, E.SEGMENTATION_ADDED, E.SEGMENTATION_REMOVED].filter(Boolean);
+    this.presentEvents.forEach((e) => cornerstone.eventTarget.addEventListener(e, this.refreshPresentClasses));
+    this.refreshPresentClasses();
     (window as any).ildSegState = () => console.info(this.describeSegmentationState());
     // Diagnostics for blank/grey images on a particular browser: the decoded
     // pixel values of the displayed image(s) and volume, logged and sent to
@@ -1026,8 +1173,76 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.autoConnect();
   }
 
+  // AI runs keep going on the server when the page is reloaded, but the new
+  // page knows nothing of them: show this user's runs that this page didn't
+  // start in the status bar (progress + Stop) until they end. Their result
+  // went to the old page, so the user is told to run it again.
+  private serverRunsTimer = null;
+  private adoptedRuns = new Map<string, { nid: string; title: string; stopped: boolean }>();
+  watchServerRuns = () => {
+    if (this.serverRunsTimer || this.unmounted) {
+      return;
+    }
+    const poll = async () => {
+      this.serverRunsTimer = null;
+      if (this.unmounted) {
+        return;
+      }
+      let runs = [];
+      try {
+        runs = (await this.client().runs()).filter((r) => !MonaiLabelClient.ownRuns.has(r.run_id));
+      } catch (e) {
+        return; // older server without /runs, or offline: nothing to show
+      }
+      const seen = new Set();
+      for (const run of runs) {
+        seen.add(run.run_id);
+        let entry = this.adoptedRuns.get(run.run_id);
+        if (!entry) {
+          const title = 'MONAI Label - ' + (run.model || 'AI run');
+          entry = { nid: 'server-run-' + run.run_id, title, stopped: !!run.stopping };
+          this.adoptedRuns.set(run.run_id, entry);
+          const adopted = entry;
+          this.notification.show({
+            id: entry.nid,
+            title,
+            message: 'Running (started before the page was reloaded)...',
+            type: 'loading',
+            autoClose: false,
+            onCancel: () => {
+              adopted.stopped = true;
+              this.client().cancel_run(run.run_id).catch((e) => console.warn('Could not stop the run', e));
+            },
+          });
+        }
+        runStatusUpdater(this.notification, entry.nid, entry.title, 'Running (started before the page was reloaded)...')(run);
+      }
+      for (const [runId, entry] of this.adoptedRuns) {
+        if (seen.has(runId)) {
+          continue;
+        }
+        this.adoptedRuns.delete(runId);
+        hideNotification(entry.nid, this.notification);
+        this.notification.show({
+          title: entry.title,
+          message: entry.stopped
+            ? 'Stopped'
+            : 'Finished on the server, but its result went to the page before the reload - run it again to load it',
+          type: 'info',
+        });
+      }
+      if (this.adoptedRuns.size) {
+        this.serverRunsTimer = setTimeout(poll, 1500);
+      }
+    };
+    poll();
+  };
+
   componentWillUnmount() {
     this.unmounted = true;
+    clearTimeout(this.presentTimer);
+    this.presentEvents.forEach((e) => cornerstone.eventTarget.removeEventListener(e, this.refreshPresentClasses));
+    clearTimeout(this.serverRunsTimer);
     clearTimeout(this.autoConnectTimer);
     this.viewportSubscriptions.forEach((s) => s?.unsubscribe?.());
     this.viewportSubscriptions = [];
@@ -1395,6 +1610,204 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.loadMerged(merged.seriesUID, merged.saves, tag);
   };
 
+  // Export DICOM SEG (header button): the current segmentation as a standard
+  // DICOM Segmentation of the open scan - downloaded, or stored in the user's
+  // Orthanc next to the scan (utils/dicomSegExport.js).
+  onClickExportDicomSeg = (e) => {
+    e.preventDefault();
+    const volume = this.labelmapVolume();
+    const { displaySet } = this.getActiveViewportInfo();
+    const present = volume ? presentSegmentValues(volume) : null;
+    const { info } = currentSegmentsInfo(this.props.servicesManager.services.segmentationService);
+    const classes = Object.keys(info).filter((name) => present?.[info[name].segmentIndex]);
+    if (!displaySet || !classes.length) {
+      this.notification.show({ title: 'DICOM SEG', message: 'Nothing to export yet - run a model or draw on this scan first', type: 'warning', duration: 5000 });
+      return;
+    }
+    const { uiDialogService } = this.props.servicesManager.services;
+    exportDicomSegDialog(
+      uiDialogService,
+      { classes, seriesDescription: displaySet.SeriesDescription },
+      (where) => this.exportDicomSeg(where)
+    );
+  };
+
+  // The CT slice (its DICOM header) under each slice of the labelmap volume.
+  sliceInstances = (volume) =>
+    (volume?.imageIds || []).map((id, z) => {
+      const refId = (cache.getImage(id) as any)?.referencedImageId;
+      const instance = refId && cornerstone.metaData.get('instance', refId);
+      if (!instance?.ImagePositionPatient || !instance?.SOPInstanceUID) {
+        throw new Error(`the scan's DICOM header for slice ${z + 1} is not loaded`);
+      }
+      return instance;
+    });
+
+  // DICOM SEG series in the study that were made on this series (OHIF has
+  // already read their headers), newest first - for the Load dialog.
+  studyDicomSegs = (seriesUID: string): StudyDicomSeg[] => {
+    const { displaySetService } = this.props.servicesManager.services;
+    const parseDate = (d, t) => {
+      const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(d || ''));
+      if (!m) {
+        return null;
+      }
+      const tt = String(t || '').padEnd(6, '0');
+      return new Date(+m[1], +m[2] - 1, +m[3], +tt.slice(0, 2), +tt.slice(2, 4), +tt.slice(4, 6));
+    };
+    return displaySetService
+      .getActiveDisplaySets()
+      .filter((ds) => ds.Modality === 'SEG' && ds.referencedSeriesInstanceUID === seriesUID)
+      .map((ds) => {
+        const inst = ds.instance || {};
+        return {
+          displaySetInstanceUID: ds.displaySetInstanceUID,
+          description: ds.SeriesDescription || inst.SeriesDescription || '',
+          date: parseDate(inst.ContentDate || inst.SeriesDate, inst.ContentTime || inst.SeriesTime),
+          segments: [].concat(inst.SegmentSequence || []).map((sg) => sg.SegmentLabel).filter(Boolean),
+        };
+      })
+      .sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0));
+  };
+
+  // Loads a DICOM SEG from the study into the labelmap (utils/dicomSegImport.js)
+  // through the same path as a saved segmentation, so it is editable, undoable,
+  // stored on the server and measurable like any other.
+  loadDicomSeg = async (item: StudyDicomSeg) => {
+    const nid = `load-${Date.now()}`;
+    const toast = { id: nid, title: 'DICOM SEG' };
+    this.notification.show({ ...toast, message: 'Loading the DICOM SEG...', type: 'loading' });
+    try {
+      const { displaySetService, userAuthenticationService } = this.props.servicesManager.services;
+      const segDisplaySet = displaySetService.getDisplaySetByUID(item.displaySetInstanceUID);
+      const { dicomLoaderService } = this.props.extensionManager.getModuleEntry(
+        '@ohif/extension-cornerstone.utilityModule.common'
+      ).exports;
+      const buffer = await dicomLoaderService.findDicomDataPromise(
+        segDisplaySet,
+        null,
+        userAuthenticationService.getAuthorizationHeader()
+      );
+      const seg = readDicomSeg(buffer);
+
+      await this.ensureSegmentation();
+      const volume = this.labelmapVolume();
+      const { displaySet } = this.getActiveViewportInfo();
+      if (!volume?.dimensions || !displaySet) {
+        throw new Error('open the scan in a 2D view first');
+      }
+      const slices = this.sliceInstances(volume).map((inst) => ({
+        sopUID: inst.SOPInstanceUID,
+        position: inst.ImagePositionPatient.map(Number),
+      }));
+      const unplaced = frameSlices(seg, slices).filter((z) => z < 0).length;
+      if (unplaced === seg.frames.length) {
+        throw new Error('it was made on a different scan - none of its frames are on a slice of the open one');
+      }
+      if (unplaced) {
+        console.warn(`DICOM SEG: ${unplaced} of ${seg.frames.length} frames are not on a slice of the open scan`);
+      }
+      const { info } = currentSegmentsInfo(this.props.servicesManager.services.segmentationService);
+      const match = matchSegmentsToClasses(seg.segments, Object.keys(info));
+      const dims = Array.from(volume.dimensions) as number[];
+      await this.onImportSegmentationFile(
+        { name: item.description || 'the DICOM SEG' },
+        {
+          nid,
+          loaded: {
+            sizes: dims,
+            keys: {
+              series_instance_uid: seg.referencedSeriesUID || displaySet.SeriesInstanceUID,
+              // Matched segments under their class name, the rest under
+              // their own label (reported as skipped).
+              classes: JSON.stringify(
+                seg.segments.filter((sg) => sg.number < 256).map((sg) => ({ name: match[sg.number] || sg.label, index: sg.number }))
+              ),
+            },
+            decode: (lut) => decodeDicomSegToVolume(seg, slices, dims, lut).data,
+          },
+        }
+      );
+    } catch (err) {
+      console.error('DICOM SEG load failed', err);
+      this.notification.show({ ...toast, message: `Could not load the DICOM SEG: ${err?.message || err}`, type: 'error', duration: 10000 });
+    }
+  };
+
+  // Which model made a class, for the SEG's "algorithm" - the last model run
+  // if it makes that class, else any model that does; null = drawn by hand
+  // (no model run or loaded in this session).
+  algorithmFor = (name: string): string | null => {
+    if (!this.lastUsedModel) {
+      return null;
+    }
+    if (FISSURE_CLASSES.includes(name)) {
+      return 'ILD-SemiSegTool Fissure Analysis';
+    }
+    if (name === 'trachea' || name === 'bronchi') {
+      return 'ILD-SemiSegTool Airway Split';
+    }
+    const byModel = this.state.info?.modelLabelNames || {};
+    const model = byModel[this.lastUsedModel]?.includes(name)
+      ? this.lastUsedModel
+      : Object.keys(byModel).find((m) => byModel[m].includes(name));
+    return model ? `ILD-SemiSegTool ${model}` : null;
+  };
+
+  exportDicomSeg = async (where: 'download' | 'store') => {
+    const nid = `dicomseg-${Date.now()}`;
+    const toast = { id: nid, title: 'DICOM SEG' };
+    this.notification.show({ ...toast, message: 'Building the DICOM SEG...', type: 'loading' });
+    await new Promise((resolve) => setTimeout(resolve, 50)); // let the toast paint first
+    try {
+      const volume = this.labelmapVolume();
+      const { displaySet } = this.getActiveViewportInfo();
+      const ids = volume?.imageIds;
+      const arrays = volume ? sliceArrays(volume) : null;
+      if (!ids?.length || !arrays) {
+        throw new Error('the segmentation is not available slice by slice - open the scan in a 2D view first');
+      }
+      const slices = this.sliceInstances(volume).map((instance, z) => ({ instance, labels: arrays[z] }));
+      const { info } = currentSegmentsInfo(this.props.servicesManager.services.segmentationService);
+      const segments = Object.keys(info).map((name) => ({
+        index: info[name].segmentIndex,
+        name,
+        color: info[name].color || this.segmentColor(name),
+        algorithmName: this.algorithmFor(name),
+      }));
+      let creator = '';
+      try {
+        creator = (await (await fetch('/whoami', { cache: 'no-store' })).text()).trim().slice(0, 64);
+      } catch (err) {
+        creator = '';
+      }
+      const { dataset, segments: count } = buildDicomSeg(slices, segments, {
+        SeriesDescription: `ILD segmentation - ${displaySet.SeriesDescription || 'scan'}`.slice(0, 64),
+        ContentCreatorName: creator,
+      });
+
+      if (where === 'download') {
+        const url = URL.createObjectURL(dicomSegBlob(dataset));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `segmentation_${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}.dcm`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+        this.notification.show({ ...toast, message: `DICOM SEG downloaded (${count} segments)`, type: 'success', duration: 4000 });
+        return;
+      }
+      const [dataSource] = this.props.extensionManager.getActiveDataSource();
+      await dataSource.store.dicom(dataset);
+      // Shows it in the study's series list right away (OHIF's own storeSegmentation does the same).
+      dataset.wadoRoot = dataSource.getConfig().wadoRoot;
+      DicomMetadataStore.addInstances([dataset], true);
+      this.notification.show({ ...toast, message: `DICOM SEG saved to the study list (${count} segments)`, type: 'success', duration: 5000 });
+    } catch (err) {
+      console.error('DICOM SEG export failed', err);
+      this.notification.show({ ...toast, message: `DICOM SEG export failed: ${err?.message || err}`, type: 'error', duration: 10000 });
+    }
+  };
+
   // Opens the list of this series' saves on the server (Load / Download /
   // Delete each), which also offers loading a .nrrd file from the computer.
   onClickLoadSegmentation = async (e) => {
@@ -1505,6 +1918,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
         }
         this.onClickLoadSegmentation(null); // reopen with the updated list
       },
+      onLoadDicomSeg: (seg) => this.loadDicomSeg(seg),
       onLoadFile: () => {
         const input = document.createElement('input');
         input.type = 'file';
@@ -1520,7 +1934,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
         };
         input.click();
       },
-    }, loadedTags);
+    }, loadedTags, this.studyDicomSegs(seriesUID));
   };
 
   // Loads a segmentation saved via saveToServer - from the server, or
@@ -1717,6 +2131,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
             <p className="subtitle">{this.state.info.data.name}</p>
             <br />
             <hr className="separator" />
+            <div className="headerToolbar">
             <a
               href="#"
               onClick={this.openConfigurations}
@@ -1725,6 +2140,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
               className="headerIconLink"
             >
               <Icon name="icon-settings" width="20px" height="20px" />
+              <span className="headerIconCaption">Options</span>
             </a>
             <a
               href="#"
@@ -1734,6 +2150,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
               className="headerIconLink"
             >
               <SaveIcon />
+              <span className="headerIconCaption">Save</span>
             </a>
             <a
               href="#"
@@ -1743,6 +2160,17 @@ export default class MonaiLabelPanel extends Component<any, any> {
               className="headerIconLink"
             >
               <LoadIcon />
+              <span className="headerIconCaption">Load</span>
+            </a>
+            <a
+              href="#"
+              onClick={this.onClickExportDicomSeg}
+              title="Export DICOM SEG (download, or save next to the scan in the study list)"
+              aria-label="Export DICOM SEG"
+              className="headerIconLink"
+            >
+              <ExportIcon />
+              <span className="headerIconCaption">Export</span>
             </a>
             <a
               href="#"
@@ -1755,7 +2183,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
               className={`headerIconLink${this.state.showOpacity ? ' headerIconActive' : ''}`}
             >
               <CubeIcon />
+              <span className="headerIconCaption">3D</span>
             </a>
+            </div>
             {this.state.showOpacity && (
               <SurfaceOpacity
                 segmentationService={this.props.servicesManager.services.segmentationService}
@@ -1789,6 +2219,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
         {isDataReady && (
           <div className="tabs scrollbar" id="style-3">
             <AutoSegmentation
+              presentClasses={this.state.presentClasses}
               ref={this.actions['segmentation']}
               tabIndex={3}
               info={this.state.info}
@@ -1800,8 +2231,10 @@ export default class MonaiLabelPanel extends Component<any, any> {
               onOptionsConfig={this.onOptionsConfig}
               getActiveViewportInfo={this.getActiveViewportInfo}
               onModelUsed={this.onModelUsed}
+              servicesManager={this.props.servicesManager}
             />
             <RegionalStats
+              presentClasses={this.state.presentClasses}
               ref={this.actions['regionalstats']}
               tabIndex={6}
               info={this.state.info}
@@ -1814,8 +2247,23 @@ export default class MonaiLabelPanel extends Component<any, any> {
               getActiveViewportInfo={this.getActiveViewportInfo}
               servicesManager={this.props.servicesManager}
             />
+            <LungDensity
+              presentClasses={this.state.presentClasses}
+              ref={this.actions['density']}
+              tabIndex={9}
+              info={this.state.info}
+              client={this.client}
+              setBusy={(busy: boolean) => this.setBusy('density', busy)}
+              isBusy={!!this.state.busyActions['density']}
+              result={this.state.results['density']}
+              onResult={(r) => this.setResult('density', r)}
+              onSelectActionTab={this.onSelectActionTab}
+              onAnalyse={this.analyseDensity}
+              servicesManager={this.props.servicesManager}
+            />
             {this.state.info?.labels?.includes('airway') && (
             <AirwaySplit
+              presentClasses={this.state.presentClasses}
               ref={this.actions['airwaysplit']}
               tabIndex={7}
               info={this.state.info}
@@ -1826,10 +2274,12 @@ export default class MonaiLabelPanel extends Component<any, any> {
               onResult={(r) => this.setResult('airwaysplit', r)}
               onSelectActionTab={this.onSelectActionTab}
               onSplit={this.splitAirways}
+              servicesManager={this.props.servicesManager}
             />
             )}
             {LOBE_CLASSES.every((name) => this.state.info?.labels?.includes(name)) && (
             <FissureAnalysis
+              presentClasses={this.state.presentClasses}
               ref={this.actions['fissures']}
               tabIndex={8}
               info={this.state.info}
@@ -1840,9 +2290,11 @@ export default class MonaiLabelPanel extends Component<any, any> {
               onResult={(r) => this.setResult('fissures', r)}
               onSelectActionTab={this.onSelectActionTab}
               onAnalyse={this.analyseFissures}
+              servicesManager={this.props.servicesManager}
             />
             )}
             <SemiSegmentation
+              presentClasses={this.state.presentClasses}
               ref={this.actions['semisegmentation']}
               tabIndex={4}
               info={this.state.info}

@@ -17,6 +17,8 @@ import ModelSelector from '../ModelSelector';
 import * as cornerstoneTools from '@cornerstonejs/tools';
 import { eventTarget, getEnabledElements } from '@cornerstonejs/core';
 import { useActionTab, ActionTabProps } from './useActionTab';
+import { SectionSummary } from './SectionBits';
+import { BrushHuRangeControl, HU_BRUSH_TOOL, DEFAULT_HU_RANGE, applyHuRange, HuRange } from './BrushHuRange';
 import { hideNotification, describeError, runStatusUpdater } from '../../utils/GenericUtils';
 import { renderAllViewports } from '../../utils/AnnotationHistory';
 import { copyLabelmap, presentSegmentValues, sliceArrays, trackModifiedSlices } from '../../utils/labelmapAccess';
@@ -155,9 +157,14 @@ const ResetIcon = () => (
 
 // Every tool this panel draws with - any other tool taking the primary
 // mouse button (Zoom, Pan, ... from the top toolbar) deselects this panel's.
-const PANEL_TOOL_NAMES = new Set([...Object.values(SHAPE_TOOLS), ...Object.values(EXCLUDE_SHAPE_TOOLS)]);
+const PANEL_TOOL_NAMES = new Set([...Object.values(SHAPE_TOOLS), ...Object.values(EXCLUDE_SHAPE_TOOLS), HU_BRUSH_TOOL]);
 
-function toolNameFor(shape, excludeMode) {
+// huRange: the brush paints only an HU range (BrushHuRange.tsx) - a
+// different cornerstone tool; erasing is never limited.
+function toolNameFor(shape, excludeMode, huRange = false) {
+  if (shape === 'brush' && !excludeMode && huRange) {
+    return HU_BRUSH_TOOL;
+  }
   return excludeMode ? EXCLUDE_SHAPE_TOOLS[shape] : SHAPE_TOOLS[shape];
 }
 
@@ -364,6 +371,10 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
   // Radius (mm) CircularBrush/CircularEraser paint/erase with - see
   // onBrushSizeChange/applyBrushSize.
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH_SIZE);
+  // "Only paint HU range" (BrushHuRange.tsx); kept in a ref too, for
+  // applyBrushSize, which also re-pushes it whenever the brush is armed.
+  const [huRange, setHuRange] = useState<HuRange>(DEFAULT_HU_RANGE);
+  const huRangeRef = useRef<HuRange>(DEFAULT_HU_RANGE);
 
   // Pushes the given radius (mm) onto both CircularBrush and CircularEraser
   // in the active viewport's tool group - both, always, regardless of which
@@ -376,6 +387,21 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       return;
     }
     cornerstoneTools.utilities.segmentation.setBrushSizeForToolGroup(toolGroup.id, size);
+    applyHuRange(toolGroupService, huRangeRef.current);
+  };
+
+  // Changing the range just reconfigures the HU brush; switching the option
+  // on / off swaps the paint tool (CircularBrush <-> HU brush) if the brush
+  // is the active tool right now.
+  const onHuRangeChange = (next: HuRange) => {
+    huRangeRef.current = next;
+    applyHuRange(servicesManager?.services?.toolGroupService, next);
+    if (next.enabled !== huRange.enabled && currentShape === 'brush' && !excludeMode && toolPicked) {
+      switchTool(toolNameFor('brush', false, huRange.enabled), toolNameFor('brush', false, next.enabled));
+      armBrush(currentLabel);
+      applyBrushSize(brushSize);
+    }
+    setHuRange(next);
   };
 
   useEffect(() => {
@@ -788,7 +814,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       // Coming back from a toolbar tool: re-activate this panel's tool.
       setToolPicked(true);
       if (shape === currentShape) {
-        commandsManager.runCommand('setToolActive', { toolName: toolNameFor(shape, excludeMode) });
+        commandsManager.runCommand('setToolActive', { toolName: toolNameFor(shape, excludeMode, huRange.enabled) });
         if (shape === 'brush') {
           armBrush(label);
           applyBrushSize(brushSize);
@@ -802,7 +828,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       // not-yet-sent brush edit for no reason.
       return;
     }
-    switchTool(toolNameFor(currentShape, excludeMode), toolNameFor(shape, excludeMode));
+    switchTool(toolNameFor(currentShape, excludeMode, huRange.enabled), toolNameFor(shape, excludeMode, huRange.enabled));
     setCurrentShape(shape);
     if (shape !== 'brush') {
       if (currentShape === 'brush') {
@@ -825,7 +851,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
   // so the next thing you draw with the same shape removes instead of adds.
   const onToggleExclude = () => {
     const nextExcludeMode = !excludeMode;
-    switchTool(toolNameFor(currentShape, excludeMode), toolNameFor(currentShape, nextExcludeMode));
+    switchTool(toolNameFor(currentShape, excludeMode, huRange.enabled), toolNameFor(currentShape, nextExcludeMode, huRange.enabled));
     setExcludeMode(nextExcludeMode);
     setToolPicked(true);
     if (currentShape === 'brush') {
@@ -836,14 +862,14 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
   const onEnterActionTab = () => {
     refreshActiveLabels();
     setToolPicked(true);
-    commandsManager.runCommand('setToolActive', { toolName: toolNameFor(currentShape, excludeMode) });
+    commandsManager.runCommand('setToolActive', { toolName: toolNameFor(currentShape, excludeMode, huRange.enabled) });
     if (currentShape === 'brush') {
       armBrush(currentLabel);
     }
   };
 
   const onLeaveActionTab = () => {
-    commandsManager.runCommand('setToolDisable', { toolName: toolNameFor(currentShape, excludeMode) });
+    commandsManager.runCommand('setToolDisable', { toolName: toolNameFor(currentShape, excludeMode, huRange.enabled) });
     if (currentShape === 'brush') {
       unlockAllSegments();
     }
@@ -1290,6 +1316,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
           Annotation Tools
           {isBusy && <span className="tabBusyIndicator" title="Running…" />}
         </span>
+        <SectionSummary text={isBusy ? 'running…' : currentLabel ? `drawing: ${currentLabel}` : null} />
       </label>
       <div className="tab-content">
         <div className="optionsTableContainer">
@@ -1387,6 +1414,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
             <span className="brushSizeValue">{brushSize}mm</span>
           </div>
         )}
+        {currentShape === 'brush' && !excludeMode && <BrushHuRangeControl value={huRange} onChange={onHuRangeChange} />}
 
         {!currentLabel && <p className="annotationHint">Pick a class to start annotating.</p>}
 

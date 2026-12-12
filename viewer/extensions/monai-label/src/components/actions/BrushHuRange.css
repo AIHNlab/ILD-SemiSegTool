@@ -1,0 +1,164 @@
+/* "Only paint HU range" option under the brush radius (BrushHuRange.tsx). */
+.monaiLabelPanel .huRange {
+  margin: 4px 0 10px;
+  font-size: 12px;
+  color: #cdd;
+}
+.monaiLabelPanel .huRangeToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.monaiLabelPanel .huRangeHint {
+  color: #7f8b96;
+  font-size: 11px;
+}
+.monaiLabelPanel .huRangeBody {
+  margin: 6px 0 0 4px;
+  padding: 8px;
+  border: 1px solid rgba(90, 204, 230, 0.25);
+  border-radius: 6px;
+  background: rgba(21, 32, 43, 0.6);
+}
+
+/* Preset chips */
+.monaiLabelPanel .huChips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.monaiLabelPanel .huChip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 4px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 5px;
+  background: #15202b;
+  color: #e6edf3;
+  cursor: pointer;
+  text-align: left;
+}
+.monaiLabelPanel .huChip:hover {
+  border-color: rgba(90, 204, 230, 0.6);
+}
+.monaiLabelPanel .huChip.active {
+  border-color: #5acce6;
+  background: rgba(90, 204, 230, 0.18);
+}
+.monaiLabelPanel .huChipName {
+  font-size: 12px;
+}
+.monaiLabelPanel .huChipRange {
+  font-size: 10px;
+  color: #8fa3b3;
+  font-variant-numeric: tabular-nums;
+}
+.monaiLabelPanel .huPresetTip {
+  margin: 5px 0 2px;
+  color: #9fb0bd;
+  font-size: 11px;
+  min-height: 14px;
+}
+
+/* HU scale */
+.monaiLabelPanel .huBarWrap {
+  margin: 8px 6px 2px;
+}
+.monaiLabelPanel .huBar {
+  position: relative;
+  height: 14px;
+  border-radius: 3px;
+  background: linear-gradient(to right, #000 0%, #5a5a5a 45%, #cfcfcf 100%);
+  cursor: pointer;
+  touch-action: none;
+}
+.monaiLabelPanel .huBand {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(90, 204, 230, 0.45);
+  border-top: 2px solid #5acce6;
+  border-bottom: 2px solid #5acce6;
+  box-sizing: border-box;
+  cursor: grab;
+}
+.monaiLabelPanel .huHandle {
+  position: absolute;
+  top: -4px;
+  width: 10px;
+  height: 22px;
+  margin-left: -5px;
+  border-radius: 3px;
+  background: #e6edf3;
+  border: 2px solid #5acce6;
+  box-sizing: border-box;
+  cursor: ew-resize;
+}
+.monaiLabelPanel .huHandle:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+.monaiLabelPanel .huCursor {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  width: 2px;
+  margin-left: -1px;
+  pointer-events: none;
+}
+.monaiLabelPanel .huCursor.in {
+  background: #4ade80;
+}
+.monaiLabelPanel .huCursor.out {
+  background: #f87171;
+}
+.monaiLabelPanel .huTicks {
+  position: relative;
+  height: 14px;
+  margin-top: 3px;
+  font-size: 10px;
+  color: #7f8b96;
+}
+.monaiLabelPanel .huTicks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+/* Number boxes */
+.monaiLabelPanel .huRangeRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.monaiLabelPanel .huRangeRow input[type='number'] {
+  width: 68px;
+  background: #15202b;
+  color: #e6edf3;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+  padding: 2px 4px;
+  font-size: 12px;
+}
+
+/* Live readout */
+.monaiLabelPanel .huReadout {
+  margin-top: 6px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: #8fa3b3;
+  background: rgba(255, 255, 255, 0.04);
+}
+.monaiLabelPanel .huReadout.in {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.1);
+}
+.monaiLabelPanel .huReadout.out {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.1);
+}

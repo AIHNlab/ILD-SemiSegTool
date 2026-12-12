@@ -1,0 +1,77 @@
+ppf:
+  type: article
+  title: "Idiopathic pulmonary fibrosis (an update) and progressive pulmonary fibrosis in adults: an official ATS/ERS/JRS/ALAT clinical practice guideline"
+  author: ["Raghu, G.", "others"]
+  date: 2022
+  page-range: e18-e47
+  parent:
+    type: periodical
+    title: American Journal of Respiratory and Critical Care Medicine
+    volume: 205
+  url: https://pmc.ncbi.nlm.nih.gov/articles/PMC9851481/
+
+wang:
+  type: article
+  title: "[Quantitative CT progression score (qctPPF) and transplant-free survival in fibrotic ILD]"
+  author: ["Wang, X.", "others"]
+  date: 2025
+  page-range: 1785-1793
+  parent:
+    type: periodical
+    title: American Journal of Respiratory and Critical Care Medicine
+    volume: 211
+    issue: 10
+  url: https://pmc.ncbi.nlm.nih.gov/articles/PMC12378963/
+
+fda:
+  type: web
+  title: "510(k) summaries: Brainomix e-Lung (K233875, K242411); Thirona LungQ (K232412)"
+  author: U.S. Food and Drug Administration
+  date: 2024
+  url: https://www.accessdata.fda.gov/cdrh_docs/pdf23/K233875.pdf
+
+imbio:
+  type: web
+  title: "Product documentation: Imbio Lung Texture Analysis and IQ-UIP manual; Fujifilm FS-AI694; Coreline AVIEW Lung Texture"
+  author: ["Health AI Register", "4DMedical", "Fujifilm"]
+  date: 2025
+  url: https://healthairegister.com/radiology/products/imbio-lung-texture-analysis
+
+tools:
+  type: web
+  title: "TotalSegmentator; 3D Slicer Segment Editor documentation; OHIF Viewer 3.10 release notes"
+  author: ["Wasserthal, J.", "3D Slicer community", "OHIF"]
+  date: 2025
+  url: https://github.com/wasserth/TotalSegmentator
+
+kernel:
+  type: article
+  title: "[Effect of slice thickness on threshold-based quantification of ILD components, n = 53]"
+  date: 2025
+  url: https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12367816/
+
+mesa:
+  type: article
+  title: "[Reference values for high-attenuation areas on chest CT in healthy never-smokers, MESA]"
+  date: 2020
+  parent:
+    type: periodical
+    title: Respirology
+  url: https://pmc.ncbi.nlm.nih.gov/articles/PMC8176866
+
+vrs:
+  type: article
+  title: "[Vessel-related structure change as a mortality predictor in IPF, CALIPER]"
+  author: ["Jacob, J.", "others"]
+  date: 2019
+  parent:
+    type: periodical
+    title: European Respiratory Journal
+    volume: 54
+  url: https://publications.ersnet.org/content/erj/54/3/1802341
+
+reader:
+  type: article
+  title: "[Inter-reader agreement on Fleischner 2018 UIP categories, 5 readers, 44 patients]"
+  date: 2022
+  url: https://www.ncbi.nlm.nih.gov/pmc/articles/PMC8993175/

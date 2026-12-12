@@ -172,7 +172,7 @@ class MyApp(MONAILabelApp):
         from lib.user_context import current_user
 
         try:
-            with run_queue.turn(request.get("run_id"), current_user.get()):
+            with run_queue.turn(request.get("run_id"), current_user.get(), request.get("model")):
                 result = super().infer(request, datastore)
         except run_queue.RunCancelled:
             logger.info(f"Run {request.get('run_id')} ({request.get('model')}) stopped by its user")

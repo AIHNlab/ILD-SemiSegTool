@@ -14,6 +14,10 @@ limitations under the License.
 import axios from 'axios';
 
 export default class MonaiLabelClient {
+  // run_ids this page started - so runs found on the server after a reload
+  // (runs()) can be told apart from this page's own.
+  static ownRuns = new Set();
+
   constructor(server_url) {
     this.server_url = new URL(server_url);
   }
@@ -35,9 +39,9 @@ export default class MonaiLabelClient {
       return this._infer(model, image, params, result_extension, output);
     }
     params.run_id = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    const cancelUrl = new URL('run-cancel/' + params.run_id, this.server_url).toString();
+    MonaiLabelClient.ownRuns.add(params.run_id);
     const onAbort = () => {
-      axios.post(cancelUrl).catch(e => console.warn('Could not stop the run on the server', e));
+      this.cancel_run(params.run_id).catch(e => console.warn('Could not stop the run on the server', e));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     if (!onStatus) {
@@ -73,6 +77,18 @@ export default class MonaiLabelClient {
       clearInterval(timer);
       signal?.removeEventListener('abort', onAbort);
     }
+  }
+
+  // This user's queued/running AI runs on the server (backend run_queue.runs_of):
+  // [{run_id, model, state, ahead?, progress?, started, stopping}].
+  async runs() {
+    const r = await axios.get(new URL('runs', this.server_url).toString());
+    return Array.isArray(r.data) ? r.data : [];
+  }
+
+  // Stops one of this user's runs (the server refuses other users' runs).
+  cancel_run(run_id) {
+    return axios.post(new URL('run-cancel/' + run_id, this.server_url).toString());
   }
 
   async _infer(model, image, params, result_extension, output, signal = null) {
@@ -224,6 +240,23 @@ export default class MonaiLabelClient {
     try {
       return await axios.post(url.toString(), body, {
         responseType: 'arraybuffer',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Geometry': JSON.stringify(geometry) },
+      });
+    } catch (error) {
+      return error;
+    }
+  }
+
+  // Lung density numbers on the server (backend lib/lung_density.py): `body`
+  // is the lung mask run-length encoded (1 = lung, 2..6 = LUL, LLL, RUL, RML,
+  // RLL, 7 = trachea, 8 = unsplit airway), `geometry` {sizes, spacing,
+  // direction, origin}; `image` the scan, whose CT the server reads.
+  // response.data: the results as JSON.
+  async analyse_density(image, body, geometry) {
+    const url = new URL('density/analyse', this.server_url);
+    url.searchParams.append('image', image);
+    try {
+      return await axios.post(url.toString(), body, {
         headers: { 'Content-Type': 'application/octet-stream', 'X-Geometry': JSON.stringify(geometry) },
       });
     } catch (error) {

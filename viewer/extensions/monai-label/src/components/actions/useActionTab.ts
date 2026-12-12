@@ -38,6 +38,8 @@ export interface ActionTabProps {
   // they are stored with a saved segmentation and come back when it's loaded.
   result?: any;
   onResult?: (result: any) => void;
+  // Classes with voxels in the segmentation now (MonaiLabelPanel), or null.
+  presentClasses?: string[] | null;
 }
 
 // Shared setup every action tab needs: one notification/modal service

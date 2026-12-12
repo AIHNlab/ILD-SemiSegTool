@@ -464,3 +464,28 @@ limitations under the License.
 .monaiLabelPanel .surfaceOpacityClass .surfaceOpacityName {
   padding-left: 8px;
 }
+
+/* Header toolbar: icon with a short caption under it. */
+.monaiLabelPanel .headerToolbar {
+  display: flex;
+  justify-content: space-around;
+  gap: 2px;
+  padding: 2px 0;
+}
+.monaiLabelPanel .headerToolbar .headerIconLink {
+  flex-direction: column;
+  width: auto;
+  min-width: 44px;
+  height: auto;
+  padding: 4px 4px 2px;
+  margin-right: 0;
+  gap: 2px;
+}
+.monaiLabelPanel .headerIconCaption {
+  font-size: 10px;
+  line-height: 12px;
+  color: #b9c6d0;
+}
+.monaiLabelPanel .headerToolbar .headerIconLink:hover .headerIconCaption {
+  color: #fff;
+}

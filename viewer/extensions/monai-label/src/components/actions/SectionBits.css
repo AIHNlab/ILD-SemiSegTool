@@ -1,0 +1,132 @@
+/* Shared section pieces (SectionBits.tsx). */
+
+/* Class list */
+.monaiLabelPanel .sectionClasses {
+  margin-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 6px;
+}
+.monaiLabelPanel .sectionClassesTitle {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 3px;
+  font-size: 12px;
+  color: #cdd;
+}
+.monaiLabelPanel .sectionClassesCount {
+  font-size: 11px;
+  color: #8fa3b3;
+}
+.monaiLabelPanel .sectionClassRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.monaiLabelPanel .sectionClassRow.toggleable {
+  cursor: pointer;
+}
+.monaiLabelPanel .sectionClassRow.toggleable:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+.monaiLabelPanel .sectionClassRow.absent {
+  opacity: 0.5;
+}
+.monaiLabelPanel .sectionClassRow.hidden .sectionClassName {
+  text-decoration: line-through;
+  color: #8fa3b3;
+}
+.monaiLabelPanel .sectionClassRow.hidden .sectionClassDot {
+  opacity: 0.35;
+}
+.monaiLabelPanel .sectionClassDot {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+}
+.monaiLabelPanel .sectionClassName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.monaiLabelPanel .sectionClassState {
+  font-size: 10px;
+  color: #8fa3b3;
+}
+.monaiLabelPanel .sectionClassEye {
+  display: inline-flex;
+  color: #9ccff0;
+}
+.monaiLabelPanel .sectionClassRow.hidden .sectionClassEye {
+  color: #6b7a86;
+}
+
+/* Prerequisites */
+.monaiLabelPanel .sectionNeeds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 8px;
+  font-size: 11px;
+}
+.monaiLabelPanel .sectionNeedsLabel {
+  color: #8fa3b3;
+  margin-right: 2px;
+}
+.monaiLabelPanel .sectionNeed {
+  padding: 1px 6px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+.monaiLabelPanel .sectionNeed.met {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.1);
+  border-color: rgba(74, 222, 128, 0.3);
+}
+.monaiLabelPanel .sectionNeed.unmet {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.1);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+.monaiLabelPanel .sectionNeedsHint {
+  flex-basis: 100%;
+  color: #fbbf24;
+  font-size: 11px;
+}
+
+/* Header status */
+.monaiLabelPanel .sectionSummary {
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 16px;
+  color: #cfe8f3;
+  background: rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.monaiLabelPanel .sectionSummary.ok {
+  color: #bbf7d0;
+  background: rgba(74, 222, 128, 0.18);
+}
+.monaiLabelPanel .sectionSummary.warn {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.18);
+}
+/* The label text fills the header so the summary sits on the right, next
+   to the chevron. */
+.monaiLabelPanel .tab-label .tabLabelText {
+  flex: 1;
+  min-width: 0;
+}

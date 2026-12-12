@@ -29,6 +29,7 @@ _cond = threading.Condition()
 _queue = []  # run ids in arrival order; _queue[0] is the one running
 _progress = {}  # run id -> {"done": n, "total": m} of its latest progress bar
 _owner = {}  # run id -> user who started it
+_info = {}  # run id -> {"model": ..., "started": epoch seconds}, for runs_of()
 _cancelled = {}  # run id -> (user who stopped it, when); may precede the run's own arrival
 _local = threading.local()  # .run_id of the run executing on this thread, .queues its nnU-Net tile queues
 
@@ -124,12 +125,13 @@ _install_tqdm_hook()
 
 
 @contextmanager
-def turn(run_id=None, user=None):
+def turn(run_id=None, user=None, model=None):
     _track_nnunet_queues()
     run_id = str(run_id or uuid.uuid4())
     with _cond:
         _queue.append(run_id)
         _owner[run_id] = user
+        _info[run_id] = {"model": model, "started": time.time()}
         while _queue[0] != run_id and not _is_cancelled(run_id):
             _cond.wait()
         if _is_cancelled(run_id):  # stopped while waiting (or before it arrived)
@@ -153,6 +155,7 @@ def _forget(run_id):
         _queue.remove(run_id)
     _progress.pop(run_id, None)
     _owner.pop(run_id, None)
+    _info.pop(run_id, None)
     _cancelled.pop(run_id, None)
     _cond.notify_all()
 
@@ -176,6 +179,22 @@ def cancel(run_id, user):
         running = _queue[0] == run_id
         _cond.notify_all()  # wakes a queued run so it leaves the queue
         return {"state": "stopping" if running else "stopped"}
+
+
+def runs_of(user):
+    """The user's queued and running runs, oldest first - so a reloaded viewer
+    can show (and stop) runs its previous page started. Each is status()'s
+    answer plus run_id, model, started (epoch seconds) and stopping."""
+    with _cond:
+        ids = [r for r in _queue if _owner.get(r) == user]
+    out = []
+    for r in ids:
+        s = status(r)
+        if s["state"] == "unknown":  # finished meanwhile
+            continue
+        info = _info.get(r) or {}
+        out.append({**s, "run_id": r, "model": info.get("model"), "started": info.get("started"), "stopping": r in _cancelled})
+    return out
 
 
 def status(run_id):

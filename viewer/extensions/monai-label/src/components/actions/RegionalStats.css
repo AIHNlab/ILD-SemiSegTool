@@ -153,3 +153,69 @@ limitations under the License.
   cursor: pointer;
   margin: 0;
 }
+
+/* Peripheral band picker (PeripheralBandPicker in RegionalStats.tsx). */
+.monaiLabelPanel .peripheralBand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 10px;
+  padding: 6px 8px;
+  border: 1px solid rgba(90, 204, 230, 0.25);
+  border-radius: 6px;
+  background: rgba(21, 32, 43, 0.6);
+}
+.monaiLabelPanel .peripheralBandSketch {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.monaiLabelPanel .peripheralBandSketch circle {
+  transition: stroke-width 0.2s, r 0.2s;
+}
+.monaiLabelPanel .peripheralBandBody {
+  flex: 1;
+  min-width: 0;
+}
+.monaiLabelPanel .peripheralBandTitle {
+  font-size: 12px;
+  color: #cdd;
+  margin-bottom: 3px;
+}
+.monaiLabelPanel .peripheralBandChoices {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.monaiLabelPanel .peripheralBandChoice {
+  min-width: 30px;
+  padding: 2px 0;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+  background: #15202b;
+  color: #e6edf3;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.monaiLabelPanel .peripheralBandChoice:hover:not(:disabled) {
+  border-color: rgba(90, 204, 230, 0.6);
+}
+.monaiLabelPanel .peripheralBandChoice.active {
+  border-color: #5acce6;
+  background: rgba(90, 204, 230, 0.25);
+}
+.monaiLabelPanel .peripheralBandChoice:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.monaiLabelPanel .peripheralBandUnit {
+  margin-left: 3px;
+  font-size: 11px;
+  color: #9fb0bd;
+}
+.monaiLabelPanel .peripheralBandHint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #9fb0bd;
+}

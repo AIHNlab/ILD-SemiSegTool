@@ -10,6 +10,15 @@ export type SavedSegmentation = {
   savedAt: Date | null;
 };
 
+// A DICOM SEG series in the study that references the open scan (e.g. one
+// exported from here with "Save to study list", or made by another tool).
+export type StudyDicomSeg = {
+  displaySetInstanceUID: string;
+  description: string;
+  date: Date | null;
+  segments: string[];
+};
+
 type Handlers = {
   onLoad: (save: SavedSegmentation) => void;
   // Several saves layered into one (the server stacks them by size).
@@ -17,6 +26,7 @@ type Handlers = {
   onDownload: (save: SavedSegmentation) => void;
   onDelete: (save: SavedSegmentation) => void;
   onLoadFile: () => void;
+  onLoadDicomSeg?: (seg: StudyDicomSeg) => void;
 };
 
 const DIALOG_ID = 'monai-label-load-segmentation';
@@ -120,6 +130,35 @@ function SavesTable({ saves, handlers, close, run, loadedTags }) {
   );
 }
 
+function DicomSegTable({ segs, handlers, run }) {
+  return (
+    <table className="w-full border-separate" style={{ borderSpacing: '0 6px' }}>
+      <thead>
+        <tr className="text-left text-sm text-gray-400">
+          <th className="pr-4 font-normal">Series</th>
+          <th className="pr-4 font-normal">Created</th>
+          <th className="pr-4 font-normal">Segments</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody>
+        {segs.map((seg: StudyDicomSeg) => (
+          <tr key={seg.displaySetInstanceUID} className="align-top">
+            <td className="pr-4">{seg.description || 'DICOM SEG'}</td>
+            <td className="whitespace-nowrap pr-4">{seg.date ? seg.date.toLocaleString() : '-'}</td>
+            <td className="pr-4">{seg.segments.length ? seg.segments.join(', ') : '-'}</td>
+            <td className="whitespace-nowrap">
+              <button className={`${rowButton} bg-primary-main`} onClick={run(() => handlers.onLoadDicomSeg(seg))}>
+                Load
+              </button>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 // Lists this series' segmentations saved on the server (newest first), with
 // Load / Download / Delete for each, plus loading a .nrrd file from the computer.
 // loadedTags: the save(s) currently shown in the viewer (marked, and ticked if
@@ -128,7 +167,8 @@ function loadSegmentationDialog(
   uiDialogService,
   saves: SavedSegmentation[],
   handlers: Handlers,
-  loadedTags: string[] = []
+  loadedTags: string[] = [],
+  dicomSegs: StudyDicomSeg[] = []
 ) {
   const close = () => uiDialogService.dismiss({ id: DIALOG_ID });
   const run = (fn: () => void) => () => {
@@ -162,6 +202,12 @@ function loadSegmentationDialog(
             <p className="text-gray-400">No segmentations saved on the server for this series yet.</p>
           ) : (
             <SavesTable saves={saves} handlers={handlers} close={close} run={run} loadedTags={loadedTags} />
+          )}
+          {dicomSegs.length > 0 && handlers.onLoadDicomSeg && (
+            <>
+              <h3 className="mt-5 mb-1 text-base">DICOM SEG in this study</h3>
+              <DicomSegTable segs={dicomSegs} handlers={handlers} run={run} />
+            </>
           )}
         </div>
       ),

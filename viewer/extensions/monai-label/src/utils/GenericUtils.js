@@ -156,6 +156,11 @@ function describeError(err) {
       // as-is, keep it.
     }
     const prefix = `${status}${statusText ? ' ' + statusText : ''}`;
+    // The gateway answers these itself, with no body, when the AI server is
+    // down or restarting (or the connection to it dropped mid-run).
+    if (!detail.trim() && [502, 503, 504].includes(status)) {
+      return `${prefix}: the AI server could not be reached - it may be restarting. Try again in a minute.`;
+    }
     return detail ? `${prefix}: ${detail.slice(0, 300)}` : prefix;
   }
   // No response at all - a network failure, timeout, or a plain JS
