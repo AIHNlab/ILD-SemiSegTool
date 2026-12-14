@@ -19,6 +19,7 @@ import AutoSegmentation from './actions/AutoSegmentation';
 import SemiSegmentation from './actions/SemiSegmentation';
 import RegionalStats from './actions/RegionalStats';
 import LungDensity from './actions/LungDensity';
+import Report from './actions/Report';
 import AirwaySplit from './actions/AirwaySplit';
 import FissureAnalysis, { FISSURE_CLASSES, LOBE_CLASSES } from './actions/FissureAnalysis';
 import MonaiLabelClient from '../services/MonaiLabelClient';
@@ -137,6 +138,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       airwaysplit: React.createRef(),
       fissures: React.createRef(),
       density: React.createRef(),
+      report: React.createRef(),
     };
 
     this.state = {
@@ -162,6 +164,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
   };
 
   // The non-empty results, for a save.
+  // Whether a loaded save was already edited by hand (carried into the next save).
+  loadedEditedByHand = false;
+
   savedResults = () =>
     Object.fromEntries(Object.entries(this.state.results || {}).filter(([, v]) => v != null));
 
@@ -1521,6 +1526,8 @@ export default class MonaiLabelPanel extends Component<any, any> {
           saved_at: savedAt.toISOString(),
           // The tabs' result tables (Airway Split, Fissure Analysis, ...).
           results: this.savedResults(),
+          // Hand edits (brush) since loading, or in a loaded save: the report's summary.
+          edited_by_hand: this.loadedEditedByHand || annotationHistory.hasManualEdits(),
         },
         `save-${savedAt.getTime()}`,
         'label.ildrle'
@@ -1580,6 +1587,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
         }
       }
       this.setState({ results });
+      this.loadedEditedByHand = saves.some((s) => s.editedByHand);
     } catch (err) {
       this.notification.hide(nid);
       this.notification.show({
@@ -1832,6 +1840,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
           model: info?.model,
           classes: info?.classes,
           results: info?.results,
+          editedByHand: info?.edited_by_hand === 'yes',
           savedAt: info?.saved_at ? new Date(info.saved_at) : Number.isFinite(ms) ? new Date(ms) : null,
         };
       })
@@ -1890,6 +1899,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
           );
           // That save's result tables (none for saves made before they were stored).
           this.setState({ results: save.results || {} });
+          this.loadedEditedByHand = !!save.editedByHand;
         } catch (err) {
           this.notification.hide(nid);
           failed('Loading the segmentation', err);
@@ -2293,6 +2303,20 @@ export default class MonaiLabelPanel extends Component<any, any> {
               servicesManager={this.props.servicesManager}
             />
             )}
+            <Report
+              presentClasses={this.state.presentClasses}
+              ref={this.actions['report']}
+              tabIndex={10}
+              info={this.state.info}
+              client={this.client}
+              setBusy={(busy: boolean) => this.setBusy('report', busy)}
+              isBusy={!!this.state.busyActions['report']}
+              result={this.state.results['report']}
+              onResult={(r) => this.setResult('report', r)}
+              onSelectActionTab={this.onSelectActionTab}
+              getActiveViewportInfo={this.getActiveViewportInfo}
+              servicesManager={this.props.servicesManager}
+            />
             <SemiSegmentation
               presentClasses={this.state.presentClasses}
               ref={this.actions['semisegmentation']}

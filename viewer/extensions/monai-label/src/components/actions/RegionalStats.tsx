@@ -48,7 +48,7 @@ const BAND_CHOICES = [5, 10, 15, 20, 25];
 const DEFAULT_BAND_MM = 20;
 const BAND_STORAGE_KEY = 'ild.regionalStats.peripheralMm';
 
-function loadBandMm(): number {
+export function loadBandMm(): number {
   try {
     const v = Number(window.localStorage.getItem(BAND_STORAGE_KEY));
     return BAND_CHOICES.includes(v) ? v : DEFAULT_BAND_MM;

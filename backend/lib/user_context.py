@@ -293,6 +293,66 @@ async def _lung_density(scope, receive, send, user):
     logger.info(f"user={user} POST /density/analyse -> 200 in {time.monotonic() - start:.1f}s")
 
 
+async def _ild_report(scope, send, user):
+    """GET /report?image=<image id>&format=pdf|csv[&peripheral_mm=20][&red_pct=5]: the ILD
+    report of one scan, built from the user's newest lung, ILD, lobe (and
+    airway) saves - see lib/ild_report. Answers with the file, plus the
+    impression as JSON in the X-Report-Summary header. The first request
+    computes (~45 s); later ones for the same saves come from a cache."""
+    from urllib.parse import parse_qs
+
+    import anyio
+
+    q = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+    image = (q.get("image") or [""])[0]
+    fmt = (q.get("format") or ["pdf"])[0]
+    start = time.monotonic()
+    try:
+        peripheral_mm = float((q.get("peripheral_mm") or ["20"])[0])
+        red_pct = float((q.get("red_pct") or ["5"])[0])
+        if not image:
+            raise ValueError("no image given")
+
+        def work():
+            from monailabel.interfaces.utils.app import app_instance
+
+            from lib.ild_report import build_report, summary
+
+            token = current_user.set(user)  # this user's own datastore
+            try:
+                datastore = app_instance().datastore()
+                body, name, media = build_report(datastore, image, peripheral_mm, fmt, user, red_pct)
+                return body, name, media, summary(datastore, image, peripheral_mm, user, red_pct)
+            finally:
+                current_user.reset(token)
+
+        body, name, media, info = await anyio.to_thread.run_sync(work)
+    except (ValueError, KeyError, TypeError) as e:  # a required save is missing, bad input, ...
+        logger.info(f"user={user} GET /report -> 422: {e}")
+        await _json(send, 422, {"detail": str(e)})
+        return
+    except Exception as e:
+        logger.exception(f"user={user} GET /report failed")
+        await _json(send, 500, {"detail": f"Report failed: {e}"})
+        return
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [
+                (b"content-type", media.encode()),
+                (b"content-length", str(len(body)).encode()),
+                (b"content-disposition", f'attachment; filename="{name}"'.encode()),
+                (b"cache-control", b"no-store"),
+                (b"access-control-expose-headers", b"x-report-summary, content-disposition"),
+                (b"x-report-summary", json.dumps(info).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+    logger.info(f"user={user} GET /report ({fmt}) -> 200 in {time.monotonic() - start:.1f}s")
+
+
 async def _nifti_import(scope, receive, send, user):
     """POST /nifti/import?name=<file name>: the body is a .nii or .nii.gz file;
     it is converted to a DICOM CT series and stored in the user's own Orthanc
@@ -419,6 +479,9 @@ def wrap(inner):
             return
         if scope["path"] == "/density/analyse" and scope["method"] == "POST":
             await _lung_density(scope, receive, send, user)
+            return
+        if scope["path"] == "/report" and scope["method"] == "GET":
+            await _ild_report(scope, send, user)
             return
         if scope["path"] == "/airways/split" and scope["method"] == "POST":
             await _airway_split(scope, receive, send, user)

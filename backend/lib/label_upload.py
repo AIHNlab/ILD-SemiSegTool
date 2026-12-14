@@ -168,6 +168,16 @@ def _vec(values):
     return "(" + ",".join(repr(float(v)) for v in values) + ")"
 
 
+def _current_user() -> str:
+    """The logged-in user saving (lib/user_context), for the report's summary."""
+    try:
+        from lib.user_context import current_user
+
+        return str(current_user.get() or "")
+    except Exception:
+        return ""
+
+
 def rle_to_nrrd(path: str, info: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """(temporary .nrrd file, label info for the index) from an uploaded .ildrle."""
     geometry = info.get("geometry") or {}
@@ -195,7 +205,10 @@ def rle_to_nrrd(path: str, info: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
         "study_instance_uid": info.get("study_instance_uid") or "",
         "series_instance_uid": info.get("series_instance_uid") or "",
         "saved_at": info.get("saved_at") or "",
+        "editor": _current_user(),
     }
+    if info.get("edited_by_hand") is not None:
+        keys["edited_by_hand"] = "yes" if info.get("edited_by_hand") else "no"
     # The viewer's result tables (Airway Split, Fissure Analysis, ...), kept
     # with the save - in the header too, so they survive an index rebuild
     # (user_datastore.nrrd_header_info).

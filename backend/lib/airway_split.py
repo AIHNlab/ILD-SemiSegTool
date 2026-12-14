@@ -129,6 +129,13 @@ def _cross_sections(p, airway, trimmed_phys, length, straight):
         "area_2cm_above_carina_mm2": num("area_mm2_at_2cm_above_carina"),
         "tracheal_index_2cm_above_carina": num("tracheal_index_at_2cm_above_carina", 2),
         "cross_sections": int(summary.get("n_cross_sections") or 0),
+        # every cross-section, for the report's CSV: [mm from the top of the
+        # trachea, area mm², transverse mm, antero-posterior mm]
+        "cross_section_rows": [
+            [round(float(r["arclen_from_root_mm"]), 1)] + [None if not np.isfinite(r[k]) else round(float(r[k]), 1)
+                                                         for k in ("area_mm2", "transverse_mm", "ap_mm")]
+            for r in rows
+        ],
     }
 
 

@@ -80,6 +80,21 @@ def _read_oriented(datastore, image: str, tag: str) -> sitk.Image:
     return orienter.Execute(img)
 
 
+def inside_distance_mm(mask: np.ndarray, spacing_zyx) -> np.ndarray:
+    """Distance (mm) from each mask voxel to the nearest voxel outside it, 0
+    outside. Same result as distance_transform_edt on the whole grid, but
+    computed on the mask's bounding box (+1 voxel of background), which is
+    several times faster for a lung in a 512 x 512 scan."""
+    out = np.zeros(mask.shape, dtype=np.float64)
+    nz = [np.nonzero(mask.any(axis=tuple(j for j in range(3) if j != i)))[0] for i in range(3)]
+    if any(len(a) == 0 for a in nz):
+        return out
+    box = tuple(slice(max(a.min() - 1, 0), a.max() + 2) for a in nz)
+    sub = np.pad(mask[box], 1)  # guarantees background around the crop
+    out[box] = ndimage.distance_transform_edt(sub, sampling=spacing_zyx)[1:-1, 1:-1, 1:-1]
+    return out
+
+
 def _class_index_map(info: Dict, arr: np.ndarray, tag: str) -> Dict[int, str]:
     """Reconstructs the true voxel-index -> class-name mapping for one saved
     label (see the module docstring for why this can't just be read off a
@@ -226,7 +241,7 @@ def compute_regional_stats(
     # Central/peripheral: distance (mm) to nearest non-lung voxel, computed
     # once on the combined mask (the mediastinal lung surface is a real
     # boundary to non-lung tissue and should count too).
-    distance_mm = ndimage.distance_transform_edt(lung_arr, sampling=spacing_zyx)
+    distance_mm = inside_distance_mm(lung_arr, spacing_zyx)
     peripheral_mask = lung_arr & (distance_mm <= peripheral_distance_mm)
     central_mask = lung_arr & ~peripheral_mask
     depth_masks = {"central": central_mask, "peripheral": peripheral_mask}

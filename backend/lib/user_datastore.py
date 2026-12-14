@@ -49,6 +49,9 @@ def nrrd_header_info(path: str) -> Dict[str, Any]:
         info["model"] = keys["model"]
     if keys.get("saved_at"):
         info["saved_at"] = keys["saved_at"]
+    for k in ("editor", "edited_by_hand"):
+        if keys.get(k):
+            info[k] = keys[k]
     try:
         # [{name, index, color}] -> names sorted by voxel index, the same shape
         # the viewer sends as info.classes (what Regional Stats expects).
@@ -112,6 +115,19 @@ class UserDatastore(DICOMWebDatastore):
             return super().save_label(image_id, label_filename, label_tag, label_info, label_id)
         nrrd_file, index_info = rle_to_nrrd(label_filename, label_info or {})
         try:
-            return super().save_label(image_id, nrrd_file, label_tag, index_info, label_id)
+            saved = super().save_label(image_id, nrrd_file, label_tag, index_info, label_id)
         finally:
             os.remove(nrrd_file)
+        self._prebuild_report(image_id)
+        return saved
+
+    def _prebuild_report(self, image_id: str) -> None:
+        """Start building the ILD report in the background (lib/ild_report), so the
+        Report section opens it instantly. Never fails the save."""
+        try:
+            from lib.ild_report import prebuild_later
+            from lib.user_context import current_user
+
+            prebuild_later(self, image_id, str(current_user.get() or ""))
+        except Exception:
+            logger.exception("could not schedule the ILD report pre-build")

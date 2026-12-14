@@ -456,6 +456,13 @@ class AnnotationHistory {
     }
   };
 
+  // Whether a brush stroke (hand edit) was made since the last installState
+  // (load); AI results and SAM prompts don't count. For the report's summary.
+  hasManualEdits = () => {
+    this.flushPendingChanges();
+    return this.undoStack.some((e) => e.type === 'voxels');
+  };
+
   // Whether anything was edited since the last installState (load).
   hasEdits = () => {
     this.flushPendingChanges();

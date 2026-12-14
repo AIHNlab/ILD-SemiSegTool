@@ -1,0 +1,218 @@
+/* Report section. */
+
+/* Which saves the report will use: one row each, with the save time. */
+.monaiLabelPanel .reportSaves {
+  position: relative;
+  margin: 6px 0 4px;
+  padding: 4px 26px 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.monaiLabelPanel .reportSave {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 0;
+}
+.monaiLabelPanel .reportSaveMark {
+  width: 12px;
+  text-align: center;
+  font-weight: 700;
+}
+.monaiLabelPanel .reportSave.have .reportSaveMark {
+  color: #4ade80;
+}
+.monaiLabelPanel .reportSave.need .reportSaveMark,
+.monaiLabelPanel .reportSave.need .reportSaveDate {
+  color: #fbbf24;
+}
+.monaiLabelPanel .reportSave.optional {
+  color: #8a99a8;
+}
+.monaiLabelPanel .reportSaveName {
+  flex: 1;
+}
+.monaiLabelPanel .reportSaveName i {
+  font-style: normal;
+  color: #8a99a8;
+}
+.monaiLabelPanel .reportSaveDate {
+  color: #9fb0c0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.monaiLabelPanel .reportRefresh {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: #9fb0c0;
+  font-size: 13px;
+  cursor: pointer;
+}
+.monaiLabelPanel .reportRefresh:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.monaiLabelPanel .reportHint {
+  margin-bottom: 6px;
+  color: #fbbf24;
+  font-size: 11px;
+}
+
+/* CSV: quieter than the PDF button. */
+.monaiLabelPanel .reportSecondary {
+  width: 100%;
+  height: 28px;
+  margin: 0 0 4px;
+  border: 1px solid rgba(90, 204, 230, 0.45);
+  border-radius: 6px;
+  background: transparent;
+  color: #5acce6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.monaiLabelPanel .reportSecondary:hover:not(:disabled) {
+  background: rgba(90, 204, 230, 0.1);
+}
+.monaiLabelPanel .reportSecondary:disabled {
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #6b7b8a;
+  cursor: default;
+}
+.monaiLabelPanel .reportMeta {
+  color: #8a99a8;
+  font-size: 11px;
+}
+
+/* The impression of the last report. */
+.monaiLabelPanel .reportImpression {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-left: 3px solid #4ade80;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+}
+.monaiLabelPanel .reportImpression.mid {
+  border-left-color: #f59e0b;
+}
+.monaiLabelPanel .reportImpression.high {
+  border-left-color: #ef4444;
+}
+.monaiLabelPanel .reportImpressionLabel {
+  color: #8a99a8;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.monaiLabelPanel .reportImpressionText {
+  font-weight: 600;
+}
+.monaiLabelPanel .reportImpressionMeta,
+.monaiLabelPanel .reportImpressionLimits {
+  color: #9fb0c0;
+  font-size: 11px;
+}
+
+/* Full-window report viewer. */
+.reportViewerBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+}
+.reportViewer {
+  display: flex;
+  flex-direction: column;
+  width: min(1100px, 94vw);
+  height: 94vh;
+  overflow: hidden;
+  border: 1px solid #2c3e50;
+  border-radius: 8px;
+  background: #0b1a2a;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
+}
+.reportViewerBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid #2c3e50;
+  color: #e6edf3;
+  font-size: 13px;
+}
+.reportViewerTitle {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+.reportViewerTitle > span:first-child {
+  font-weight: 600;
+}
+.reportViewerImpression {
+  overflow: hidden;
+  color: #4ade80;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reportViewerImpression.mid {
+  color: #f59e0b;
+}
+.reportViewerImpression.high {
+  color: #ef4444;
+}
+.reportViewerBtn {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(90, 204, 230, 0.45);
+  border-radius: 6px;
+  background: transparent;
+  color: #5acce6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.reportViewerBtn.primary {
+  border-color: transparent;
+  background: #1677b8;
+  color: #fff;
+}
+.reportViewerBtn:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+.reportViewerBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.reportViewerClose {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #9fb0c0;
+  font-size: 16px;
+  cursor: pointer;
+}
+.reportViewerClose:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.reportViewerFrame {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: #525659;
+}
+

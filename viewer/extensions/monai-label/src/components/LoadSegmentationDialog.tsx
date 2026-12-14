@@ -7,6 +7,8 @@ export type SavedSegmentation = {
   classes?: string[];
   // The tabs' result tables at save time, by tab name (MonaiLabelPanel).
   results?: Record<string, any>;
+  // Saved after a hand (brush) edit - for the report's summary.
+  editedByHand?: boolean;
   savedAt: Date | null;
 };
 

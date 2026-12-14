@@ -264,6 +264,29 @@ export default class MonaiLabelClient {
     }
   }
 
+  // The ILD report of a scan, built on the server from the user's newest
+  // lung / ILD / lobe (and airway) saves (backend lib/ild_report).
+  // format 'pdf' | 'csv'. response.data is a Blob; the X-Report-Summary
+  // header holds the impression as JSON. redPct: values at or above it are red
+  // in the PDF (default 5). A 422 means a save is missing - its
+  // Blob body is JSON {detail}.
+  async ild_report(image, format, peripheralMm, redPct) {
+    const url = new URL('report', this.server_url);
+    url.searchParams.append('image', image);
+    url.searchParams.append('format', format);
+    if (peripheralMm) {
+      url.searchParams.append('peripheral_mm', peripheralMm);
+    }
+    if (redPct) {
+      url.searchParams.append('red_pct', redPct);
+    }
+    try {
+      return await axios.get(url.toString(), { responseType: 'blob', timeout: 10 * 60 * 1000 });
+    } catch (error) {
+      return error;
+    }
+  }
+
   async download_label(image, tag) {
     let url = new URL('datastore/label', this.server_url);
     url.searchParams.append('label', image);
