@@ -205,15 +205,6 @@ const AutoSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
           currentModel={currentModel}
           onClick={onSegmentation}
           onSelectModel={onSelectModel}
-          usage={
-            <div style={{ fontSize: 'smaller' }}>
-              <br />
-              <p>
-                Experience fully automated segmentation for <b>everything</b> from
-                the pre-trained model.
-              </p>
-            </div>
-          }
         />
         <ClassList
           title="This model segments"

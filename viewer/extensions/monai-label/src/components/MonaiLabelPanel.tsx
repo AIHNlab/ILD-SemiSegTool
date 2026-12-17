@@ -106,6 +106,8 @@ const LoadIcon = () => (
 // airway split) loads the newest save of `model`, analyses it and saves it
 // again with the analysis' results.
 type PipelineStep = { key: string; label: string; model: string; analysis?: 'fissures' | 'airwaysplit' };
+// sessionStorage key of the pipeline queue (see savePipeline).
+const PIPELINE_STORE = 'ild-pipeline-queue';
 const PIPELINE_STEPS: PipelineStep[] = [
   { key: 'lung', label: 'Lung', model: 'nnunet_lung' },
   { key: 'ild', label: 'ILD patterns', model: 'nnunet_ild' },
@@ -173,6 +175,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
       // The automated pipeline (Report section): {seriesUID, steps: {key:
       // {state, detail}}} - see runPipeline.
       pipeline: { seriesUID: null, steps: {} },
+      // Runs of this user's that this page didn't start (another tab, or the
+      // page before a reload), by model: a short status for the Report rows.
+      serverRuns: {},
     };
   }
 
@@ -391,6 +396,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.setState({ isDataReady: true }); // Mark as ready
     this.setState({ options: {} });
     this.checkNewScanSoon();
+    this.resumePipeline();
     return true;
   };
 
@@ -791,9 +797,99 @@ export default class MonaiLabelPanel extends Component<any, any> {
   };
 
   private pipelineQueue: { key: string; seriesUID: string }[] = [];
-  private pipelineCurrent: { key: string; stopper: AbortController } | null = null;
+  private pipelineCurrent: { key: string; seriesUID: string; stopper: AbortController; runId?: string } | null = null;
   // What the current batch (since the queue was last empty) did.
   private pipelineBatch = { done: 0, stopped: 0 };
+
+  // The queue is kept in sessionStorage too, so a page reload doesn't lose
+  // it: the new page stops the run the old page was waiting for (its result
+  // would go nowhere) and queues the unfinished steps again - see
+  // resumePipeline.
+  savePipeline = () => {
+    const cur = this.pipelineCurrent && !this.pipelineCurrent.stopper.signal.aborted ? [this.pipelineCurrent] : [];
+    const steps = [...cur, ...this.pipelineQueue].map((q) => ({ key: q.key, seriesUID: q.seriesUID }));
+    try {
+      if (steps.length) {
+        sessionStorage.setItem(
+          PIPELINE_STORE,
+          JSON.stringify({ steps, runId: cur[0]?.runId, batch: this.pipelineBatch, at: Date.now() })
+        );
+      } else {
+        sessionStorage.removeItem(PIPELINE_STORE);
+      }
+    } catch {
+      // storage full or blocked: only the reload safety net is lost
+    }
+  };
+
+  private pipelineResumed = false;
+  resumePipeline = async () => {
+    if (this.pipelineResumed) {
+      return;
+    }
+    this.pipelineResumed = true;
+    let saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(PIPELINE_STORE) || 'null');
+    } catch {
+      // unreadable: nothing to resume
+    }
+    if (!saved?.steps?.length || Date.now() - Number(saved.at) > 60 * 60 * 1000) {
+      sessionStorage.removeItem(PIPELINE_STORE);
+      return;
+    }
+    const seriesUID = saved.steps[0].seriesUID;
+
+    // The old page's run of the interrupted step: its result can't reach
+    // this page, so stop it rather than wait for it (the step runs again).
+    if (saved.runId) {
+      this.cancelledRuns.add(saved.runId);
+      const adopted = this.adoptedRuns.get(saved.runId);
+      if (adopted) {
+        adopted.stopped = true;
+      }
+      this.client().cancel_run(saved.runId).catch(() => {});
+    }
+
+    // Wait for the server's model list (state.info - set just before this is
+    // called, but React applies it a moment later) and for the same scan to
+    // be open (OHIF opens it again after a reload).
+    const deadline = Date.now() + 2 * 60 * 1000;
+    while (!this.pipelineSteps().length || this.getActiveViewportInfo().displaySet?.SeriesInstanceUID !== seriesUID) {
+      if (this.unmounted) {
+        return;
+      }
+      if (Date.now() > deadline) {
+        sessionStorage.removeItem(PIPELINE_STORE);
+        this.notification.show({
+          title: 'Run all',
+          message: 'Stopped by the page reload - press Run all again to finish it',
+          type: 'warning',
+        });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    const known = this.pipelineSteps();
+    const keys: string[] = saved.steps
+      .filter((q) => q.seriesUID === seriesUID && known.some((s) => s.key === q.key))
+      .map((q) => q.key);
+    if (!keys.length) {
+      sessionStorage.removeItem(PIPELINE_STORE);
+      return;
+    }
+    if (this.pipelineCurrent || this.pipelineQueue.length) {
+      return; // the user already started something on this page
+    }
+    this.pipelineBatch = { done: Number(saved.batch?.done) || 0, stopped: 0 };
+    const labels = keys.map((k) => known.find((s) => s.key === k)?.label).join(', ');
+    this.notification.show({
+      title: 'Run all',
+      message: `Continuing after the page reload: ${labels}`,
+      type: 'info',
+    });
+    this.runPipeline(keys);
+  };
 
   setPipelineStep = (seriesUID: string, key: string, step: { state: string; detail?: string }) => {
     this.setState((prev: any) => {
@@ -828,6 +924,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       this.pipelineQueue.push({ key, seriesUID });
       this.setPipelineStep(seriesUID, key, { state: 'queued' });
     }
+    this.savePipeline();
     this.pumpPipeline();
   };
 
@@ -842,6 +939,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       cur.stopper.abort();
       this.pipelineBatch.stopped++;
     }
+    this.savePipeline();
   };
 
   pumpPipeline = async () => {
@@ -853,7 +951,8 @@ export default class MonaiLabelPanel extends Component<any, any> {
       return;
     }
     const stopper = new AbortController();
-    this.pipelineCurrent = { key: next.key, stopper };
+    this.pipelineCurrent = { key: next.key, seriesUID: next.seriesUID, stopper };
+    this.savePipeline();
     this.setBusy('pipeline', true);
     let outcome: { state: string; detail?: string };
     try {
@@ -870,6 +969,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       this.pipelineBatch.done++;
     }
     this.pipelineCurrent = null;
+    this.savePipeline();
     this.setBusy('pipeline', false);
     this.actions['report']?.current?.refresh?.();
     if (this.pipelineQueue.length) {
@@ -914,8 +1014,8 @@ export default class MonaiLabelPanel extends Component<any, any> {
 
     say('starting…');
     const config = this.onOptionsConfig();
-    const params = { ...(config?.infer?.[step.model] || {}) };
-    const response = await this.client().infer(
+    const params: any = { ...(config?.infer?.[step.model] || {}) };
+    const pending = this.client().infer(
       step.model,
       seriesUID,
       params,
@@ -932,6 +1032,13 @@ export default class MonaiLabelPanel extends Component<any, any> {
       },
       signal
     );
+    // infer has set params.run_id by now: remembered so a reloaded page can
+    // stop this run (see resumePipeline).
+    if (this.pipelineCurrent?.key === key && params.run_id) {
+      this.pipelineCurrent.runId = params.run_id;
+      this.savePipeline();
+    }
+    const response = await pending;
     if (signal.aborted) {
       return { state: 'stopped' };
     }
@@ -1506,6 +1613,14 @@ export default class MonaiLabelPanel extends Component<any, any> {
   // went to the old page, so the user is told to run it again.
   private serverRunsTimer = null;
   private adoptedRuns = new Map<string, { nid: string; title: string; stopped: boolean }>();
+  // Runs this page stopped on purpose (resumePipeline), so they end as
+  // "Stopped" rather than "Finished".
+  private cancelledRuns = new Set<string>();
+  private setServerRuns = (byModel: Record<string, string>) => {
+    if (JSON.stringify(byModel) !== JSON.stringify(this.state.serverRuns || {})) {
+      this.setState({ serverRuns: byModel });
+    }
+  };
   watchServerRuns = () => {
     if (this.serverRunsTimer || this.unmounted) {
       return;
@@ -1522,18 +1637,24 @@ export default class MonaiLabelPanel extends Component<any, any> {
         return; // older server without /runs, or offline: nothing to show
       }
       const seen = new Set();
+      const byModel: Record<string, string> = {};
       for (const run of runs) {
+        if (run.model && !run.stopping && !this.cancelledRuns.has(run.run_id)) {
+          const p = run.progress;
+          const pct = p && p.total ? Math.floor((p.done * 100) / p.total) : null;
+          byModel[run.model] = run.state === 'queued' ? 'queued elsewhere' : pct === null ? 'running elsewhere' : `running elsewhere ${pct}%`;
+        }
         seen.add(run.run_id);
         let entry = this.adoptedRuns.get(run.run_id);
         if (!entry) {
           const title = 'MONAI Label - ' + (run.model || 'AI run');
-          entry = { nid: 'server-run-' + run.run_id, title, stopped: !!run.stopping };
+          entry = { nid: 'server-run-' + run.run_id, title, stopped: !!run.stopping || this.cancelledRuns.has(run.run_id) };
           this.adoptedRuns.set(run.run_id, entry);
           const adopted = entry;
           this.notification.show({
             id: entry.nid,
             title,
-            message: 'Running (started before the page was reloaded)...',
+            message: 'Running (started on another page or before a reload)...',
             type: 'loading',
             autoClose: false,
             onCancel: () => {
@@ -1542,7 +1663,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
             },
           });
         }
-        runStatusUpdater(this.notification, entry.nid, entry.title, 'Running (started before the page was reloaded)...')(run);
+        runStatusUpdater(this.notification, entry.nid, entry.title, 'Running (started on another page or before a reload)...')(run);
       }
       for (const [runId, entry] of this.adoptedRuns) {
         if (seen.has(runId)) {
@@ -1552,12 +1673,13 @@ export default class MonaiLabelPanel extends Component<any, any> {
         hideNotification(entry.nid, this.notification);
         this.notification.show({
           title: entry.title,
-          message: entry.stopped
+          message: entry.stopped || this.cancelledRuns.has(runId)
             ? 'Stopped'
-            : 'Finished on the server, but its result went to the page before the reload - run it again to load it',
+            : 'Finished - its result went to the page that started it, not this one',
           type: 'info',
         });
       }
+      this.setServerRuns(byModel);
       if (this.adoptedRuns.size) {
         this.serverRunsTimer = setTimeout(poll, 1500);
       }
@@ -2511,7 +2633,6 @@ export default class MonaiLabelPanel extends Component<any, any> {
         {isDataReady && (
           <div style={{ color: 'white' }}>
             <p className="subtitle">{this.state.info.data.name}</p>
-            <br />
             <hr className="separator" />
             <div className="headerToolbar">
             <a
@@ -2688,6 +2809,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
               onSelectActionTab={this.onSelectActionTab}
               pipelineSteps={this.pipelineSteps()}
               pipeline={this.state.pipeline}
+              serverRuns={this.state.serverRuns}
               onPipelineRun={this.runPipeline}
               onPipelineStop={this.stopPipeline}
               onLoadSave={this.loadSave}

@@ -99,7 +99,7 @@ const AirwaySplit = forwardRef<any, AirwaySplitProps>((props, ref) => {
         />
       </label>
       <div className="tab-content">
-        <p style={{ fontSize: 'smaller' }}>Splits the airways into trachea and bronchi, and measures the trachea.</p>
+        <p className="sectionIntro">Splits airways into trachea and bronchi; measures the trachea.</p>
         <Needs items={[{ label: 'Airway', classes: ['airway', 'trachea', 'bronchi'], model: 'nnunet_airways' }]} present={props.presentClasses ?? null} />
         <button className="airwaySplitButton" onClick={run} disabled={isBusy}>
           {isBusy ? <span className="airwaySplitSpinner" /> : <SplitIcon />}

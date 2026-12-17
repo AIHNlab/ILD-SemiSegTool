@@ -140,13 +140,74 @@ Models: `nnunet_lung`, `nnunet_ild`, `sam2_ild`, `nnunet_lobes`, `nnunet_airways
   - **Encoding:** UTF-8 with a byte-order mark (BOM) so Excel reads it.
   - Tested on cached data inside the container.
 - Not committed: the CSV work (the user commits themselves).
+- **Compact Report panel for small screens** (actions/Report.tsx, Report.css)
+  - Rows stay on one line; a long name or date is cut off with "…".
+  - Short labels: ILD, Fissures, Airway split. The model name is in the tooltip.
+  - The optional rows sit under one small "Optional" divider instead of
+    "(optional)" on each row.
+  - Dates show the time if the save is from today, else the day; the full date
+    is in the tooltip.
+  - Shorter intro text. View report and CSV share one row.
+  - No new type errors. Not yet checked in a browser.
+- **All sections made compact like Report** (actions/*.tsx, *.css, ModelSelector)
+  - The shared `.sectionIntro` class (SectionBits.css) replaces the inline
+    `fontSize: smaller` paragraphs. Each intro is one short line.
+  - One primary button style everywhere (`.airwaySplitButton`, now 30 px).
+    Regional Stats uses it too ("Compute" / "Recompute").
+  - Model picker (Auto-Segmentation, Annotation Tools): one row with the list
+    and a small Run button, instead of a table with a "Models:" line and a
+    pill button. The "Experience fully automated…" text is gone.
+  - Smaller gaps throughout: tab padding 8/10 px, class rows, Needs chips,
+    results boxes, HU-range box, peripheral band picker (32 px sketch).
+  - Annotation Tools: a small "Class" title instead of "Class:" plus a rule.
+  - Dev server compiles; no new type errors. Not checked visually.
+- **Notification bar docked in the right panel** (platform/ui-next: TaskStatusBar.tsx,
+  contextProviders/statusBarSlot.ts, components/SidePanel/SidePanel.tsx)
+  - It was a floating box in the bottom-right corner that covered the end of
+    the right panel. It's now a 24 px strip at the bottom of the right panel.
+  - The open right panel gives an element at its bottom (`setStatusBarSlot`
+    ref), and the bar renders into it with a portal. The panel content sits
+    in a `flex-1 min-h-0` box above it, so it scrolls above the bar.
+  - With no open right panel (study list, panel collapsed), the bar floats
+    in the bottom-right corner as before.
+  - Long texts are cut off with "…". The full text is in the tooltip and in
+    the details, which pop up above the bar.
+  - A first version as a full-width footer was undone: the user wants it in
+    the right panel only.
+- **Run all survives a page reload** (MonaiLabelPanel.tsx)
+  - **Before:** a reload lost the queue. The old page's server run finished
+    but its result went nowhere, so it was never saved.
+  - **Now:** the queue (with the running step's run_id) is kept in
+    sessionStorage under `ild-pipeline-queue`. After a reload,
+    `resumePipeline`:
+    1. stops the old run on the server;
+    2. waits up to 2 min for the same scan to open;
+    3. queues the unfinished steps again and says "Continuing after the page
+       reload: …".
+  - A saved queue older than 1 hour is ignored.
+  - Bug fixed the same day: the first version read `pipelineSteps()` right
+    after `setState({info})`, before React applied it. It saw no models,
+    dropped the queue, and still cancelled the old run. It now waits until
+    `pipelineSteps()` is non-empty and the scan is open.
+  - Runs this page didn't start (another tab or device of the same user, or
+    the page before a reload) now show in the matching Report row as "running
+    elsewhere NN%" (state.serverRuns, from watchServerRuns). Their result
+    goes to the page that started them.
+  - The status bar's wording is now "started on another page or before a
+    reload". A run that resumePipeline stopped ends as "Stopped", not
+    "Finished".
+  - If the scan doesn't open in time, a warning says to press Run all again.
+- **Docker moved back to the SSD** (machine setup, not repo code)
+  - The HDD is an SMR drive, which made Docker very slow. `/var/lib/docker` and
+    `/var/lib/containerd` are on the SSD again; the fstab bind lines were
+    removed.
+  - Ollama models stay on the HDD in `/mnt/dockerdata/ollama-models`.
+  - A weekly cron cleanup and a 20 GB build-cache limit (in daemon.json) keep
+    the SSD from filling up.
 
 ## Open items
 
 - **Restart the backend** (`./manage.sh restart monailabel`) so it serves the
   new CSV. Until then it uses the old compute.py.
-- **The pipeline queue is lost on page reload, or on a dev hot reload.** The
-  remaining queued steps never run. One option is to keep the queue in
-  sessionStorage and resume it; the user hasn't asked for this.
 - Check the compact Load Segmentation dialog in a browser, in particular that
   the Tailwind opacity classes such as `bg-white/5` render.

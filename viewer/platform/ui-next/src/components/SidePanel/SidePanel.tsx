@@ -3,6 +3,7 @@ import PropTypes from 'prop-types';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Icons } from '../Icons';
 import { TooltipTrigger, TooltipContent, TooltipProvider, Tooltip } from '../Tooltip';
+import { setStatusBarSlot } from '../../contextProviders/statusBarSlot';
 import { Separator } from '../Separator';
 
 type StyleMap = {
@@ -380,12 +381,22 @@ const SidePanel = ({
       {panelOpen ? (
         <>
           {getOpenStateComponent()}
-          {tabs.map((tab, tabIndex) => {
-            if (tabIndex === activeTabIndex) {
-              return <tab.content key={tabIndex} />;
-            }
-            return null;
-          })}
+          {side === 'right' ? (
+            <>
+              {/* The content takes the room left above the notification bar. */}
+              <div className="flex min-h-0 flex-1 flex-col">
+                {tabs.map((tab, tabIndex) => (tabIndex === activeTabIndex ? <tab.content key={tabIndex} /> : null))}
+              </div>
+              <div ref={setStatusBarSlot} className="flex-shrink-0" />
+            </>
+          ) : (
+            tabs.map((tab, tabIndex) => {
+              if (tabIndex === activeTabIndex) {
+                return <tab.content key={tabIndex} />;
+              }
+              return null;
+            })
+          )}
         </>
       ) : (
         <React.Fragment>{getCloseStateComponent()}</React.Fragment>

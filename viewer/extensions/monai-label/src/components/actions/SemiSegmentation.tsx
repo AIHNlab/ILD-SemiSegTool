@@ -1320,8 +1320,7 @@ const SemiSegmentation = forwardRef<any, ActionTabProps>((props, ref) => {
       </label>
       <div className="tab-content">
         <div className="optionsTableContainer">
-          <p>Class:</p>
-          <hr />
+          <div className="sectionClassesTitle">Class</div>
           {labels.length === 0 && <p className="annotationHint">No classes yet - add one below.</p>}
           <div className="bodyTableContainer">
             <table className="optionsTable">

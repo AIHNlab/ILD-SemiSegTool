@@ -1,8 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Icons } from '../components/Icons';
+import { useStatusBarSlot } from './statusBarSlot';
 
-// A VS Code / JetBrains-style status row in the bottom-right corner, always
-// shown: the running task (with progress) or the latest message (errors and
+// A VS Code / JetBrains-style status bar at the bottom of the right side
+// panel (drawn into the panel's slot, see statusBarSlot.ts), so it never
+// covers the panel's content; with no right panel open it floats in the
+// bottom-right corner. Always shown: the running task (with progress) or the latest message (errors and
 // warnings highlighted), else a bell with the number of messages. Clicking
 // it opens the details: every running task with its progress and time, and
 // all messages so far (until cleared).
@@ -76,7 +80,10 @@ function formatTime(t: number) {
   return new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-const iconStyle = { width: 14, height: 14, flex: '0 0 auto', marginTop: 1 };
+const iconStyle = { width: 14, height: 14, flex: '0 0 auto' };
+
+// Height of the bar.
+export const STATUS_BAR_HEIGHT = 24;
 
 // Stop button of a running task, or "Stopping..." once pressed.
 function StopButton({ task, onCancelTask }: { task: RunningTask; onCancelTask: (id: string) => void }) {
@@ -157,35 +164,37 @@ const BellIcon = () => (
   </svg>
 );
 
+// One item in the bar. A long text is cut off with "..."; the whole of it is
+// in the tooltip and in the details (click).
 const rowStyle: React.CSSProperties = {
-  pointerEvents: 'auto',
+  position: 'relative',
   cursor: 'pointer',
-  maxWidth: 420,
-  minHeight: 22,
-  padding: '2px 8px',
+  minWidth: 0,
+  maxWidth: '100%',
+  height: STATUS_BAR_HEIGHT - 4,
+  padding: '0 8px',
   display: 'flex',
   flexDirection: 'column',
   justifyContent: 'center',
-  background: COLORS.bg,
-  border: `1px solid ${COLORS.border}`,
-  borderRadius: 4,
-  boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
+  border: '1px solid transparent',
+  borderRadius: 3,
+  overflow: 'hidden',
 };
 
-// Text wraps onto extra lines instead of being cut off with "...", so the
-// full status (e.g. "Finalizing", "Successful") is always readable.
 const rowLineStyle: React.CSSProperties = {
   display: 'flex',
-  alignItems: 'flex-start',
+  alignItems: 'center',
   gap: 6,
   lineHeight: '16px',
+  minWidth: 0,
 };
 
 const rowTextStyle: React.CSSProperties = {
   flex: '1 1 auto',
   minWidth: 0,
-  whiteSpace: 'normal',
-  overflowWrap: 'anywhere',
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
 };
 
 function label(title: string, message: string) {
@@ -215,6 +224,7 @@ const TaskStatusBar = ({
   onOpened,
 }: Props) => {
   const [open, setOpen] = useState(false);
+  const slot = useStatusBarSlot();
 
   useEffect(() => {
     if (open) {
@@ -256,28 +266,42 @@ const TaskStatusBar = ({
   const current = tasks.length ? tasks.reduce((a, b) => (b.updated > a.updated ? b : a)) : null;
   const now = Date.now();
 
-  return (
+  const bar = (
     <div
       ref={rootRef}
       style={{
-        position: 'fixed',
-        right: 8,
-        bottom: 6,
-        zIndex: 1000,
+        ...(slot
+          ? { position: 'relative', borderTop: `1px solid ${COLORS.border}` }
+          : {
+              position: 'fixed',
+              right: 8,
+              bottom: 6,
+              zIndex: 1000,
+              maxWidth: 'min(420px, 70vw)',
+              border: `1px solid ${COLORS.border}`,
+              borderRadius: 4,
+              boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
+            }),
+        height: STATUS_BAR_HEIGHT,
         fontSize: 12,
         color: COLORS.text,
         display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'flex-end',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
         gap: 4,
-        pointerEvents: 'none',
+        padding: '0 2px',
+        background: '#090c29',
       }}
     >
       {open && (
         <div
           style={{
-            pointerEvents: 'auto',
-            width: 380,
+            position: 'absolute',
+            right: slot ? 4 : 0,
+            bottom: STATUS_BAR_HEIGHT + 4,
+            zIndex: 1000,
+            width: slot ? 'calc(100% - 8px)' : 380,
+            maxWidth: 'calc(100vw - 12px)',
             maxHeight: '50vh',
             overflowY: 'auto',
             background: COLORS.bg,
@@ -377,7 +401,7 @@ const TaskStatusBar = ({
       {current && (
         <div
           onClick={() => setOpen((o) => !o)}
-          title="Show running tasks"
+          title={`${label(current.title, current.message)} (click for details)`}
           style={rowStyle}
         >
           <div style={rowLineStyle}>
@@ -386,7 +410,7 @@ const TaskStatusBar = ({
             {tasks.length > 1 && <span style={{ color: COLORS.muted }}>+{tasks.length - 1}</span>}
             <StopButton task={current} onCancelTask={onCancelTask} />
           </div>
-          <div style={{ marginTop: 1 }}>
+          <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0 }}>
             <ProgressLine value={progressOf(current.message)} />
           </div>
         </div>
@@ -419,6 +443,7 @@ const TaskStatusBar = ({
       )}
     </div>
   );
+  return slot ? createPortal(bar, slot) : bar;
 };
 
 export default TaskStatusBar;

@@ -1,17 +1,25 @@
 /* Shared section pieces (SectionBits.tsx). */
 
+/* One or two short lines under a section's header. */
+.monaiLabelPanel .sectionIntro {
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #b8c4d0;
+}
+
 /* Class list */
 .monaiLabelPanel .sectionClasses {
-  margin-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 6px;
+  margin-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 4px;
 }
 .monaiLabelPanel .sectionClassesTitle {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  margin-bottom: 3px;
-  font-size: 12px;
+  margin-bottom: 2px;
+  font-size: 11px;
   color: #cdd;
 }
 .monaiLabelPanel .sectionClassesCount {
@@ -21,9 +29,10 @@
 .monaiLabelPanel .sectionClassRow {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 3px 6px;
-  border-radius: 4px;
+  gap: 6px;
+  padding: 1px 4px;
+  min-height: 20px;
+  border-radius: 3px;
   font-size: 12px;
 }
 .monaiLabelPanel .sectionClassRow.toggleable {
@@ -44,8 +53,8 @@
 }
 .monaiLabelPanel .sectionClassDot {
   flex: none;
-  width: 11px;
-  height: 11px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
 }
 .monaiLabelPanel .sectionClassName {
@@ -72,17 +81,17 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  margin: 4px 0 8px;
-  font-size: 11px;
+  gap: 3px;
+  margin: 2px 0 4px;
+  font-size: 10.5px;
 }
 .monaiLabelPanel .sectionNeedsLabel {
   color: #8fa3b3;
   margin-right: 2px;
 }
 .monaiLabelPanel .sectionNeed {
-  padding: 1px 6px;
-  border-radius: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
   border: 1px solid transparent;
 }
 .monaiLabelPanel .sectionNeed.met {

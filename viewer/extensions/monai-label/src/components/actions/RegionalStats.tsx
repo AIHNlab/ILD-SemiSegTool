@@ -89,8 +89,7 @@ function PeripheralBandPicker({ value, onChange, disabled }) {
           <span className="peripheralBandUnit">mm</span>
         </div>
         <div className="peripheralBandHint">
-          Outer {value} mm under the lung surface counts as peripheral
-          {value === DEFAULT_BAND_MM ? ' (default)' : ''}
+          Outer {value} mm = peripheral{value === DEFAULT_BAND_MM ? ' (default)' : ''}
         </div>
       </div>
     </div>
@@ -327,28 +326,25 @@ const RegionalStats = forwardRef<any, ActionTabProps>((props, ref) => {
         />
       </label>
       <div className="tab-content">
-        <p style={{ fontSize: 'smaller' }}>
-          Combines the latest saved lung + ILD-class segmentations into
-          12-region (side / zone / depth) volumetric statistics.
-        </p>
+        <p className="sectionIntro">ILD volume in 12 regions (side × zone × depth), from the latest saved lung and ILD.</p>
         <PeripheralBandPicker value={bandMm} onChange={onBandChange} disabled={isBusy} />
-        <button className="actionButton" onClick={() => onCompute()} disabled={isBusy}>
-          {isBusy ? 'Computing…' : result ? 'Recompute Regional Stats' : 'Compute Regional Stats'}
+        <button className="airwaySplitButton" onClick={() => onCompute()} disabled={isBusy}>
+          {isBusy && <span className="airwaySplitSpinner" />}
+          <span>{isBusy ? 'Computing…' : result ? 'Recompute' : 'Compute'}</span>
         </button>
         {result && (
           <>
             <p className="regionalStatsCaption">
-              Lung saved <b>{result.lung_saved_at}</b>, ILD saved <b>{result.ild_saved_at}</b>
-              &nbsp;· peripheral = outer&nbsp;<b>{resultMm}&nbsp;mm</b>
+              Lung <b>{result.lung_saved_at}</b> · ILD <b>{result.ild_saved_at}</b> · band <b>{resultMm}&nbsp;mm</b>
             </p>
             {resultMm !== undefined && Number(resultMm) !== bandMm && !isBusy && (
               <p className="regionalStatsStaleWarning">
-                These results use a {resultMm} mm band - press Recompute for {bandMm} mm.
+                Uses a {resultMm} mm band - Recompute for {bandMm} mm.
               </p>
             )}
             {result.stale_pairing_warning && (
               <p className="regionalStatsStaleWarning">
-                ⚠ Lung/ILD saves are far apart in time — may not be a matched pair.
+                ⚠ Lung and ILD saves are far apart in time; maybe not a pair.
               </p>
             )}
             <button

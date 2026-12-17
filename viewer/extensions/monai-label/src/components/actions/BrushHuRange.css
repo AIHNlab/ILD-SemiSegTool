@@ -1,6 +1,6 @@
 /* "Only paint HU range" option under the brush radius (BrushHuRange.tsx). */
 .monaiLabelPanel .huRange {
-  margin: 4px 0 10px;
+  margin: 2px 0 6px;
   font-size: 12px;
   color: #cdd;
 }
@@ -9,15 +9,15 @@
   align-items: center;
   gap: 6px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12px;
 }
 .monaiLabelPanel .huRangeHint {
   color: #7f8b96;
   font-size: 11px;
 }
 .monaiLabelPanel .huRangeBody {
-  margin: 6px 0 0 4px;
-  padding: 8px;
+  margin: 4px 0 0;
+  padding: 6px;
   border: 1px solid rgba(90, 204, 230, 0.25);
   border-radius: 6px;
   background: rgba(21, 32, 43, 0.6);
@@ -33,7 +33,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  padding: 4px 6px;
+  padding: 2px 6px;
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 5px;
   background: #15202b;
@@ -57,7 +57,7 @@
   font-variant-numeric: tabular-nums;
 }
 .monaiLabelPanel .huPresetTip {
-  margin: 5px 0 2px;
+  margin: 3px 0 0;
   color: #9fb0bd;
   font-size: 11px;
   min-height: 14px;
@@ -65,7 +65,7 @@
 
 /* HU scale */
 .monaiLabelPanel .huBarWrap {
-  margin: 8px 6px 2px;
+  margin: 6px 6px 0;
 }
 .monaiLabelPanel .huBar {
   position: relative;
@@ -133,7 +133,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
 .monaiLabelPanel .huRangeRow input[type='number'] {
   width: 68px;
@@ -147,8 +147,8 @@
 
 /* Live readout */
 .monaiLabelPanel .huReadout {
-  margin-top: 6px;
-  padding: 3px 6px;
+  margin-top: 4px;
+  padding: 2px 6px;
   border-radius: 4px;
   font-size: 11px;
   color: #8fa3b3;

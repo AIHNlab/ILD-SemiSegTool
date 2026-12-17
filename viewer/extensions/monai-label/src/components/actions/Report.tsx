@@ -27,11 +27,11 @@ import './Report.css';
 type Needed = { key: string; label: string; models?: string[]; result?: string; required: boolean; step: string };
 const NEEDED: Needed[] = [
   { key: 'lung', label: 'Lung', models: ['nnunet_lung'], required: true, step: 'lung' },
-  { key: 'ild', label: 'ILD patterns', models: ['nnunet_ild', 'sam2_ild'], required: true, step: 'ild' },
+  { key: 'ild', label: 'ILD', models: ['nnunet_ild', 'sam2_ild'], required: true, step: 'ild' },
   { key: 'lobes', label: 'Lobes', models: ['nnunet_lobes'], required: true, step: 'lobes' },
   { key: 'airways', label: 'Airways', models: ['nnunet_airways'], required: false, step: 'airways' },
-  { key: 'fissures', label: 'Fissure Analysis', result: 'fissures', required: false, step: 'fissures' },
-  { key: 'airwaysplit', label: 'Airway Split', result: 'airwaysplit', required: false, step: 'airwaysplit' },
+  { key: 'fissures', label: 'Fissures', result: 'fissures', required: false, step: 'fissures' },
+  { key: 'airwaysplit', label: 'Airway split', result: 'airwaysplit', required: false, step: 'airwaysplit' },
 ];
 
 
@@ -41,6 +41,8 @@ type PipelineStatus = { state: 'queued' | 'running' | 'done' | 'failed' | 'stopp
 interface ReportProps extends ActionTabProps {
   pipelineSteps?: PipelineStepInfo[];
   pipeline?: { seriesUID: string | null; steps: Record<string, PipelineStatus> };
+  // Status of runs this page didn't start, by model (MonaiLabelPanel.watchServerRuns).
+  serverRuns?: Record<string, string>;
   onPipelineRun?: (keys: string[]) => void;
   onPipelineStop?: (key: string | null) => void;
   // Shows a save in the viewer (MonaiLabelPanel.loadSave).
@@ -85,6 +87,15 @@ const buildKey = (uid: string, mm: number, saves: Saves | null) =>
 
 const fmtDate = (d: Date | null) =>
   d ? d.toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+
+// Short form for the narrow rows: the time if it is today, else the day.
+const fmtShort = (d: Date | null) => {
+  if (!d) return '';
+  const today = new Date().toDateString() === d.toDateString();
+  return today
+    ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+};
 
 async function errorText(response: any): Promise<string> {
   const data = response?.response?.data ?? response?.data;
@@ -338,29 +349,36 @@ const Report = forwardRef<any, ReportProps>((props, ref) => {
         />
       </label>
       <div className="tab-content">
-        <p style={{ fontSize: 'smaller' }}>
-          Opens the report on screen (download from there), built from your latest <b>saved</b> segmentations. Save first if you changed anything.
-          {pipelineSteps.length > 0 && <> <b>Run</b> runs a model (or an analysis of its newest save) and saves the result; <b>Run all</b> runs them one after another, then opens the report.</>}
+        <p className="sectionIntro">
+          Built from your latest <b>saved</b> segmentations.
+          {pipelineSteps.length > 0 && <> <b>Run</b> makes and saves one; <b>Run all</b> does every step, then opens the report.</>}
         </p>
 
         <div className="reportSaves">
-          {NEEDED.map((n) => {
+          {NEEDED.map((n, i) => {
             const s = saves?.[n.key];
             const step = pipelineSteps.find((p) => p.key === n.step);
             const st = step ? pipelineStatus[step.key] : undefined;
             const active = !!step && stepActive(step.key);
             // While the step is queued / running / just ended, its state replaces the date.
-            const stepText = st
-              ? st.state === 'queued' ? 'queued' : st.state === 'running' ? st.detail || 'running…' : st.state !== 'done' ? st.detail || st.state : null
-              : null;
+            // A run of this model from another tab or the page before a reload:
+            // shown, but its result won't come to this page.
+            const elsewhere = !active && step && !step.analysis ? props.serverRuns?.[step.model] : undefined;
+            const stepText = st && st.state !== 'done'
+              ? st.state === 'queued' ? 'queued' : st.state === 'running' ? st.detail || 'running…' : st.detail || st.state
+              : elsewhere ?? null;
             return (
-              <div key={n.key} className={`reportSave ${s ? 'have' : n.required ? 'need' : 'optional'} ${st ? `step-${st.state}` : ''}`}>
+              <React.Fragment key={n.key}>
+              {!n.required && NEEDED[i - 1]?.required && <div className="reportSavesGroup">Optional</div>}
+              <div className={`reportSave ${s ? 'have' : n.required ? 'need' : 'optional'} ${st ? `step-${st.state}` : ''} ${elsewhere ? 'step-elsewhere' : ''}`}>
                 <span className="reportSaveMark">
-                  {st?.state === 'running' ? <span className="airwaySplitSpinner" /> : s ? '✓' : n.required ? '✗' : '–'}
+                  {st?.state === 'running' || elsewhere ? <span className="airwaySplitSpinner" /> : s ? '✓' : n.required ? '✗' : '–'}
                 </span>
-                <span className="reportSaveName">{n.label}{!n.required && <i> (optional)</i>}</span>
-                <span className="reportSaveDate" title={stepText || undefined}>
-                  {stepText ?? (s ? fmtDate(s.savedAt) : saves ? (n.required ? 'not saved' : 'none') : '')}
+                <span className="reportSaveName" title={n.models ? `${n.label} (${n.models[0]})` : n.label}>{n.label}</span>
+                <span className="reportSaveDate" title={elsewhere && stepText === elsewhere
+                  ? 'Started on another page or before a reload - its result goes there, not here. Press Run to run it here.'
+                  : stepText || (s ? `Saved ${fmtDate(s.savedAt)}` : undefined)}>
+                  {stepText ?? (s ? fmtShort(s.savedAt) : saves ? (n.required ? 'not saved' : 'none') : '')}
                 </span>
                 {s && (
                   <button className="reportRunBtn" onClick={async () => {
@@ -388,6 +406,7 @@ const Report = forwardRef<any, ReportProps>((props, ref) => {
                   </button>
                 ))}
               </div>
+              </React.Fragment>
             );
           })}
           <div className="reportSavesFooter">
@@ -413,13 +432,16 @@ const Report = forwardRef<any, ReportProps>((props, ref) => {
           </div>
         )}
 
-        <button className="airwaySplitButton" onClick={() => download('pdf')} disabled={isBusy || !ready}>
-          {running === 'pdf' ? <span className="airwaySplitSpinner" /> : <ReportIcon />}
-          <span>{running === 'pdf' ? `Building report… ${elapsed}s` : 'View report'}</span>
-        </button>
-        <button className="reportSecondary" onClick={() => download('csv')} disabled={isBusy || !ready}>
-          {running === 'csv' ? `Building CSV… ${elapsed}s` : 'Download CSV (all numbers)'}
-        </button>
+        <div className="reportActions">
+          <button className="airwaySplitButton" onClick={() => download('pdf')} disabled={isBusy || !ready}>
+            {running === 'pdf' ? <span className="airwaySplitSpinner" /> : <ReportIcon />}
+            <span>{running === 'pdf' ? `Building… ${elapsed}s` : 'View report'}</span>
+          </button>
+          <button className="reportSecondary" onClick={() => download('csv')} disabled={isBusy || !ready}
+            title="Download every number of the report as a CSV">
+            {running === 'csv' ? `${elapsed}s` : 'CSV'}
+          </button>
+        </div>
         {shown && <ReportViewer shown={shown} onClose={closeViewer} onCsv={() => download('csv')} csvBusy={running === 'csv'} />}
         <div className="reportMeta">Peripheral band {loadBandMm()} mm (set in Regional Stats)</div>
 

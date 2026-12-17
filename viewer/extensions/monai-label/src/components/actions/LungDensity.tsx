@@ -184,10 +184,7 @@ const LungDensity = forwardRef<any, LungDensityProps>((props, ref) => {
         />
       </label>
       <div className="tab-content">
-        <p style={{ fontSize: 'smaller' }}>
-          Density numbers (LAA%, HAA%, Perc15, histogram) of the segmented lung. With lobes,
-          each lobe is measured too.
-        </p>
+        <p className="sectionIntro">LAA%, HAA%, Perc15 and histogram of the lung, per lobe if lobes exist.</p>
         {lungClasses(props.info).length > 0 && <Needs
           items={[{ label: 'Lung', classes: lungClasses(props.info), model: 'nnunet_lung, nnunet_ild or nnunet_lobes' }]}
           present={props.presentClasses ?? null}

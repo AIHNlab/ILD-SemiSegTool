@@ -12,8 +12,19 @@
 .monaiLabelPanel .reportSave {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 0;
+  gap: 4px;
+  min-height: 20px;
+  padding: 1px 0;
+  white-space: nowrap;
+}
+.monaiLabelPanel .reportSavesGroup {
+  margin: 3px 0 1px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  color: #6b7b8a;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 .monaiLabelPanel .reportSaveMark {
   width: 12px;
@@ -31,15 +42,23 @@
   color: #8a99a8;
 }
 .monaiLabelPanel .reportSaveName {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .monaiLabelPanel .reportSaveName i {
   font-style: normal;
   color: #8a99a8;
 }
 .monaiLabelPanel .reportSaveDate {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: #9fb0c0;
-  font-size: 11px;
+  font-size: 10.5px;
   white-space: nowrap;
 }
 .monaiLabelPanel .reportRefresh {
@@ -65,11 +84,25 @@
   font-size: 11px;
 }
 
-/* CSV: quieter than the PDF button. */
+/* View report and CSV share one row; CSV is the quieter one. */
+.monaiLabelPanel .reportActions {
+  display: flex;
+  gap: 6px;
+  margin: 4px 0;
+}
+.monaiLabelPanel .reportActions .airwaySplitButton {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  margin: 0;
+  padding: 0 8px;
+}
 .monaiLabelPanel .reportSecondary {
-  width: 100%;
-  height: 28px;
-  margin: 0 0 4px;
+  flex: none;
+  min-width: 52px;
+  height: 30px;
+  margin: 0;
+  padding: 0 10px;
   border: 1px solid rgba(90, 204, 230, 0.45);
   border-radius: 6px;
   background: transparent;
@@ -231,6 +264,10 @@
 .monaiLabelPanel .reportSave.step-running .reportSaveDate,
 .monaiLabelPanel .reportSave.step-queued .reportSaveDate {
   color: #5acce6;
+}
+.monaiLabelPanel .reportSave.step-elsewhere .reportSaveDate {
+  color: #9fb0c0;
+  font-style: italic;
 }
 .monaiLabelPanel .reportSave.step-failed .reportSaveDate {
   color: #f87171;

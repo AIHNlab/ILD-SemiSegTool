@@ -203,7 +203,7 @@ export function Needs({
       })}
       {missing.length > 0 && (
         <div className="sectionNeedsHint">
-          Run {Array.from(new Set(missing.map((m) => m.model))).join(' / ')} in Auto-Segmentation first.
+          Run {Array.from(new Set(missing.map((m) => m.model))).join(' / ')} first.
         </div>
       )}
     </div>

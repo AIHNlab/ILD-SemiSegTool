@@ -198,7 +198,7 @@ const FissureAnalysis = forwardRef<any, FissureAnalysisProps>((props, ref) => {
         />
       </label>
       <div className="tab-content">
-        <p style={{ fontSize: 'smaller' }}>Detects the fissures between the lobes and measures how complete each one is.</p>
+        <p className="sectionIntro">Finds the fissures between lobes and how complete each is.</p>
         <Needs
           items={LOBE_CLASSES.map((label) => ({ label: label.match(/\((\w+)\)/)?.[1] || label, classes: [label], model: 'nnunet_lobes' }))}
           present={props.presentClasses ?? null}
@@ -208,7 +208,7 @@ const FissureAnalysis = forwardRef<any, FissureAnalysisProps>((props, ref) => {
           title="Resample the CT and lobes to 0.7 mm cubes before measuring, so the metrics don't depend on the slice spacing. Recommended."
         >
           <input type="checkbox" checked={isotropic} disabled={isBusy} onChange={(e) => setIsotropic(e.target.checked)} />
-          <span>Make voxels isotropic first (0.7 mm)</span>
+          <span>Isotropic 0.7 mm voxels (recommended)</span>
         </label>
         <button className="airwaySplitButton" onClick={run} disabled={isBusy}>
           {isBusy ? <span className="airwaySplitSpinner" /> : <AnalyseIcon />}

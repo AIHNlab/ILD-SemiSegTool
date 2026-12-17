@@ -47,3 +47,42 @@ limitations under the License.
   position: relative;
   top: 2px;
 }
+
+/* One row: model list, then a small Run button. */
+.modelSelector .modelSelectorRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 4px;
+}
+.modelSelector .modelSelectorRow .selectBox {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 4px;
+  background: #15202b;
+  color: #e6edf3;
+  font-size: 12px;
+}
+.modelSelector .modelRunButton {
+  flex: none;
+  height: 26px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  background: linear-gradient(180deg, #1f8fd6 0%, #1677b8 100%);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.modelSelector .modelRunButton:hover:not(:disabled) {
+  background: linear-gradient(180deg, #2a9be3 0%, #1a83c9 100%);
+}
+.modelSelector .modelRunButton:disabled {
+  background: #2b3a4a;
+  color: #9ab;
+  cursor: default;
+}
