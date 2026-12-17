@@ -5,7 +5,7 @@ ILD patterns (nnunet_ild / sam2_ild), lobes (nnunet_lobes; required) and,
 if present, airways (nnunet_airways) - plus the cached CT and its DICOM tags,
 and writes into `out_dir`:
   data.json      every number the PDF shows
-  report.csv     all details, long format (one row per region x measure)
+  report.csv     the report's sections as tables, with every detail (report_csv.py)
   render3d.png, distribution.png, coronal.png, histogram.png, and when those
   tabs' results were saved: fissures.png (Fissure Analysis), airways.png (Airway Split)
 Read-only: nothing in the datastore is changed.
@@ -15,7 +15,6 @@ each save's NRRD header); the 12 regions use the same rules as
 lib/regional_stats.py, so they match the Regional Stats panel. The "impression" is a transparent rule-based
 screen (thresholds in SCREEN below), a research aid, not a diagnosis.
 """
-import csv
 import glob
 import json
 import logging
@@ -37,6 +36,8 @@ from scipy import ndimage
 from lib import lobe_stats as LS
 from lib.lung_density import region_stats
 from lib.regional_stats import ILD_MODELS, LUNG_MODELS, inside_distance_mm
+
+from .report_csv import write_csv
 
 logger = logging.getLogger(__name__)
 
@@ -964,66 +965,9 @@ def compute_report(datastore, IMAGE: str, OUT: str, PERIPH_MM: float = 20.0, RED
     }
     json.dump(data, open(os.path.join(OUT, "data.json"), "w"), indent=1, default=float)
 
-    lap("---- CSV (long format: one row per regio")
-    # ---- CSV (long format: one row per region x measure)
-    with open(os.path.join(OUT, "report.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["patient_id", "series_uid", "level", "region", "side", "zone", "depth", "measure", "unit", "value"])
-        pid = header["patient_id"]
-
-        def put(level, region, side, zone, depth, measure, unit, value):
-            if value is None: value = ""
-            elif isinstance(value, float): value = round(value, 4)
-            w.writerow([pid, IMAGE, level, region, side, zone, depth, measure, unit, value])
-
-        for r in table:
-            side = "right" if "Right" in r["name"] or LOBE_SIDE.get(r["name"]) == "right" else ("left" if "Left" in r["name"] or LOBE_SIDE.get(r["name"]) == "left" else "")
-            put(r["level"], r["name"], side, "", "", "volume", "mL", r["volume_ml"])
-            put(r["level"], r["name"], side, "", "", "pct_of_lung", "%", r["pct_of_lung"])
-            for c in class_names:
-                put(r["level"], r["name"], side, "", "", f"{c}_pct", "%", r["pattern_pct"][c])
-                put(r["level"], r["name"], side, "", "", f"{c}_volume", "mL", r["pattern_ml"][c])
-            for k, v in r["density"].items():
-                if k in ("voxels", "too_small", "volume_ml"): continue
-                unit = "%" if k.endswith("_pct") else ("HU" if k.endswith("_hu") else ("g" if k == "mass_g" else ""))
-                put(r["level"], r["name"], side, "", "", k, unit, v)
-        for d in lobe_depth:
-            reg = f"{d['lobe']} {d['depth']}"
-            put("lobe_depth", reg, LOBE_SIDE[d["lobe"]], "", d["depth"], "volume", "mL", d["volume_ml"])
-            for c in class_names:
-                put("lobe_depth", reg, LOBE_SIDE[d["lobe"]], "", d["depth"], f"{c}_pct", "%", d["pattern_pct"][c])
-        for z in screen["zones"]:
-            reg = f"{z['side']} {z['zone']}"
-            put("zone6", reg, z["side"], z["zone"], "", "ild_patterns_pct", "%", z["abnormal_pct"])
-            put("zone6", reg, z["side"], z["zone"], "", "fibrotic_pct", "%", z["fibrotic_pct"])
-        put("screen", "whole lung", "", "", "", "screen_result", "", screen["label"])
-        for g in regional["regions"]:
-            reg = f"{g['side']} {g['zone']} {g['depth']}"
-            put("region12", reg, g["side"], g["zone"], g["depth"], "volume", "mL", g["lung_volume_ml"])
-            for c, v in g["class_percent"].items():
-                put("region12", reg, g["side"], g["zone"], g["depth"], f"{c}_pct", "%", v)
-        if fissures:
-            for r in fissures["rows"]:
-                side = "left" if r["key"].startswith("left") else "right"
-                for k, v in (r.get("details") or {}).items():
-                    unit = "%" if k.endswith("_pct") else ("mm" if k.endswith("_mm") else ("cm2" if k.endswith("_cm2") else
-                            ("HU" if k.endswith("_hu") else ("1/mm" if k in ("meanH_abs", "kappa_mean", "kappa_sd") else ("deg" if k.endswith("_deg") else "")))))
-                    put("fissure", r["name"], side, "", "", k, unit, v)
-        if airways:
-            m_ = airways["measures"]
-            for k, v in m_.items():
-                if k in ("cross_section_rows", "seconds"):
-                    continue
-                unit = "mL" if k.endswith("_ml") else ("mm2" if k.endswith("_mm2") else ("mm" if k.endswith("_mm") else ""))
-                put("airway", "trachea" if "trache" in k else ("bronchi" if "bronchi" in k else "airways"), "", "", "", k,
-                    unit, (("yes" if v else "no") if isinstance(v, bool) else v))
-            for row in m_.get("cross_section_rows") or []:
-                reg = f"{row[0]} mm from top"
-                for k, unit, v in zip(("area", "transverse", "ap"), ("mm2", "mm", "mm"), row[1:]):
-                    put("trachea_cross_section", reg, "", "", "", k, unit, v)
-        for sv in saves_used:
-            for k in ("model", "save", "saved_at", "edited_by_hand", "editor"):
-                put("save", sv["mask"], "", "", "", k, "", sv.get(k))
+    lap("---- CSV")
+    # ---- CSV: the report's sections as tables (report_csv.py)
+    write_csv(data, os.path.join(OUT, "report.csv"))
 
     lap("end")
     logger.info(f"ILD report for {IMAGE}: computed in {time.time() - t0:.1f}s; stages {timings}")

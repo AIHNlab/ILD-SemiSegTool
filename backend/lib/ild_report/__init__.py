@@ -53,7 +53,7 @@ def _cache_key(datastore, image: str, peripheral_mm: float, red_pct: float = 5.0
 
 def _code_version() -> int:
     """Edits to the report code also invalidate the cache."""
-    return int(max(os.path.getmtime(os.path.join(HERE, f)) for f in ("compute.py", "template.typ")))
+    return int(max(os.path.getmtime(os.path.join(HERE, f)) for f in ("compute.py", "report_csv.py", "template.typ")))
 
 
 def _prune(user_dir: str) -> None:
