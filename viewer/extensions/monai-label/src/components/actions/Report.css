@@ -4,14 +4,14 @@
 .monaiLabelPanel .reportSaves {
   position: relative;
   margin: 6px 0 4px;
-  padding: 4px 26px 4px 8px;
+  padding: 4px 6px 4px 8px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 4px;
   font-size: 12px;
 }
 .monaiLabelPanel .reportSave {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   padding: 2px 0;
 }
@@ -216,3 +216,62 @@
   background: #525659;
 }
 
+
+/* Run / Stop on each saves row (the automated pipeline) and Run all. */
+.monaiLabelPanel .reportSave .reportSaveMark .airwaySplitSpinner {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+}
+.monaiLabelPanel .reportSave .reportSaveDate {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.monaiLabelPanel .reportSave.step-running .reportSaveDate,
+.monaiLabelPanel .reportSave.step-queued .reportSaveDate {
+  color: #5acce6;
+}
+.monaiLabelPanel .reportSave.step-failed .reportSaveDate {
+  color: #f87171;
+}
+.monaiLabelPanel .reportRunBtn {
+  flex: none;
+  padding: 0 7px;
+  height: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 10.5px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.monaiLabelPanel .reportRunBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+.monaiLabelPanel .reportRunBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.monaiLabelPanel .reportRunBtn.stop {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #f87171;
+}
+.monaiLabelPanel .reportRunBtn.primary {
+  border-color: #5acce6;
+  background: rgba(90, 204, 230, 0.12);
+  color: #5acce6;
+}
+.monaiLabelPanel .reportSavesFooter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.monaiLabelPanel .reportSavesFooter .reportRefresh {
+  position: static;
+  margin-left: auto;
+}

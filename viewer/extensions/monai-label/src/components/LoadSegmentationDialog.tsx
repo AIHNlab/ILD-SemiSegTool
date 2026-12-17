@@ -27,16 +27,47 @@ type Handlers = {
   onLoadMerged: (saves: SavedSegmentation[]) => void;
   onDownload: (save: SavedSegmentation) => void;
   onDelete: (save: SavedSegmentation) => void;
+  // The ticked saves, all deleted (one confirmation).
+  onDeleteMany: (saves: SavedSegmentation[]) => void;
   onLoadFile: () => void;
   onLoadDicomSeg?: (seg: StudyDicomSeg) => void;
 };
 
 const DIALOG_ID = 'monai-label-load-segmentation';
 
-const rowButton =
-  'rounded px-2 py-1 text-sm hover:opacity-80 disabled:opacity-40';
+const btn = 'rounded px-2 py-0.5 text-xs leading-5 transition-opacity hover:opacity-85 disabled:cursor-default disabled:opacity-35';
+const iconBtn =
+  'inline-flex h-6 w-6 items-center justify-center rounded text-gray-400 hover:bg-white/10 hover:text-white';
+const th = 'px-2 py-1.5 text-left text-[11px] font-medium uppercase tracking-wide text-gray-500';
+const td = 'px-2 py-1.5';
 
-// The list of saves, with a tick box on each for loading several together.
+const fmtDate = (d: Date | null) =>
+  d
+    ? d.toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '–';
+
+// "Left lower lobe (LLL)" -> "LLL"; names without an abbreviation stay as they are.
+const shortClass = (name: string) => /\(([A-Za-z0-9]{2,5})\)\s*$/.exec(name)?.[1] || name;
+
+const DownloadIcon = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="7 10 12 15 17 10" />
+    <line x1="12" y1="15" x2="12" y2="3" />
+  </svg>
+);
+const TrashIcon = () => (
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <polyline points="3 6 5 6 21 6" />
+    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+    <path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+  </svg>
+);
+
+const confirmDelete = (n: number) =>
+  window.confirm(`Delete ${n === 1 ? 'this saved segmentation' : `${n} saved segmentations`} from the server? This cannot be undone.`);
+
+// The list of saves. Ticked saves can be loaded together (layered) or deleted.
 function SavesTable({ saves, handlers, close, run, loadedTags }) {
   // Ticked saves (the server decides the layering - largest underneath).
   // Starts with what's on screen now if that's a merge, so it can be adjusted
@@ -47,67 +78,106 @@ function SavesTable({ saves, handlers, close, run, loadedTags }) {
   const toggle = (tag: string) =>
     setPicked(p => (p.includes(tag) ? p.filter(t => t !== tag) : [...p, tag]));
   const pickedSaves = picked.map(tag => saves.find(s => s.tag === tag)).filter(Boolean);
+  const n = pickedSaves.length;
+  const allPicked = saves.length > 0 && n === saves.length;
+  const toggleAll = () => setPicked(allPicked ? [] : saves.map(s => s.tag));
 
   return (
     <>
-      <table className="w-full border-separate" style={{ borderSpacing: '0 6px' }}>
+      <div className="mb-2 flex items-center gap-2 rounded bg-white/5 px-2 py-1.5">
+        <span className="mr-auto text-xs text-gray-400">
+          {n ? `${n} of ${saves.length} selected` : `${saves.length} saved segmentation${saves.length === 1 ? '' : 's'}`}
+        </span>
+        <button className={`${btn} bg-white/10`} onClick={toggleAll}>
+          {allPicked ? 'Clear selection' : 'Select all'}
+        </button>
+        <button
+          className={`${btn} bg-primary-main`}
+          disabled={n < 2}
+          title="Layers the selected saves into one view: larger segmentations underneath, more detailed ones on top (e.g. lung below the ILD classes, airways on top)."
+          onClick={run(() => handlers.onLoadMerged(pickedSaves))}
+        >
+          Load together
+        </button>
+        <button
+          className={`${btn} bg-red-800`}
+          disabled={n === 0}
+          onClick={() => {
+            if (confirmDelete(n)) {
+              close();
+              handlers.onDeleteMany(pickedSaves);
+            }
+          }}
+        >
+          Delete{n ? ` (${n})` : ''}
+        </button>
+      </div>
+      <table className="w-full text-sm">
         <thead>
-          <tr className="text-left text-sm text-gray-400">
-            <th className="pr-2 font-normal" title="Tick several to load them together">Merge</th>
-            <th className="pr-4 font-normal">Saved</th>
-            <th className="pr-4 font-normal">Model</th>
-            <th className="pr-4 font-normal">Classes</th>
-            <th />
+          <tr className="border-b border-white/10">
+            <th className={`${th} w-6`}>
+              <input
+                type="checkbox"
+                className="align-middle"
+                checked={allPicked}
+                ref={el => {
+                  if (el) {
+                    el.indeterminate = n > 0 && !allPicked;
+                  }
+                }}
+                onChange={toggleAll}
+                title={allPicked ? 'Clear selection' : 'Select all'}
+              />
+            </th>
+            <th className={th}>Saved</th>
+            <th className={th}>Model</th>
+            <th className={th}>Classes</th>
+            <th className={th} />
           </tr>
         </thead>
         <tbody>
           {saves.map(save => {
-            const order = picked.indexOf(save.tag);
+            const ticked = picked.includes(save.tag);
+            const classes: string[] = save.classes || [];
             return (
-              <tr key={save.tag} className="align-top">
-                <td className="whitespace-nowrap pr-2">
-                  <label className="flex cursor-pointer items-center gap-1">
-                    <input
-                      type="checkbox"
-                      checked={order >= 0}
-                      onChange={() => toggle(save.tag)}
-                    />
-                  </label>
+              <tr
+                key={save.tag}
+                className={`border-b border-white/5 hover:bg-white/5 ${ticked ? 'bg-white/5' : ''}`}
+              >
+                <td className={td}>
+                  <input type="checkbox" className="align-middle" checked={ticked} onChange={() => toggle(save.tag)} />
                 </td>
-                <td className="whitespace-nowrap pr-4">
-                  {save.savedAt ? save.savedAt.toLocaleString() : save.tag}
+                <td className={`${td} whitespace-nowrap`}>
+                  {fmtDate(save.savedAt)}
                   {loadedTags.includes(save.tag) && (
-                    <span
-                      className="bg-primary-main ml-2 rounded px-1.5 py-0.5 text-xs"
-                      title="Currently loaded in the viewer"
-                    >
+                    <span className="bg-primary-main/30 text-primary-light ml-2 rounded px-1 text-[10px] uppercase" title="Currently loaded in the viewer">
                       loaded
                     </span>
                   )}
                 </td>
-                <td className="pr-4">{save.model || '-'}</td>
-                <td className="pr-4">{save.classes?.length ? save.classes.join(', ') : '-'}</td>
-                <td className="whitespace-nowrap">
-                  <button className={`${rowButton} bg-primary-main mr-1`} onClick={run(() => handlers.onLoad(save))}>
+                <td className={`${td} whitespace-nowrap text-gray-300`}>{save.model || 'manual'}</td>
+                <td className={`${td} max-w-[22rem] truncate text-gray-300`} title={classes.join(', ')}>
+                  {classes.length ? classes.map(shortClass).join(', ') : '–'}
+                </td>
+                <td className={`${td} whitespace-nowrap text-right`}>
+                  <button className={`${btn} bg-primary-main mr-1`} onClick={run(() => handlers.onLoad(save))}>
                     Load
                   </button>
-                  <button
-                    className={`${rowButton} mr-1 bg-gray-700`}
-                    title="Download a copy as a .nrrd file"
-                    onClick={() => handlers.onDownload(save)}
-                  >
-                    Download
+                  <button className={iconBtn} title="Download (.nrrd)" aria-label="Download" onClick={() => handlers.onDownload(save)}>
+                    <DownloadIcon />
                   </button>
                   <button
-                    className={`${rowButton} bg-red-800`}
+                    className={`${iconBtn} hover:text-red-400`}
+                    title="Delete"
+                    aria-label="Delete"
                     onClick={() => {
-                      if (window.confirm('Delete this saved segmentation from the server? This cannot be undone.')) {
+                      if (confirmDelete(1)) {
                         close();
                         handlers.onDelete(save);
                       }
                     }}
                   >
-                    Delete
+                    <TrashIcon />
                   </button>
                 </td>
               </tr>
@@ -115,42 +185,31 @@ function SavesTable({ saves, handlers, close, run, loadedTags }) {
           })}
         </tbody>
       </table>
-      <div className="mt-3 flex items-center gap-3">
-        <button
-          className={`${rowButton} bg-primary-main`}
-          disabled={pickedSaves.length < 2}
-          onClick={run(() => handlers.onLoadMerged(pickedSaves))}
-        >
-          Load selected together ({pickedSaves.length})
-        </button>
-        <span className="text-sm text-gray-400">
-          Tick two or more. Larger segmentations go underneath and more detailed ones on top
-          (e.g. lung below the ILD classes, airways on top), whatever order you tick them in.
-        </span>
-      </div>
     </>
   );
 }
 
 function DicomSegTable({ segs, handlers, run }) {
   return (
-    <table className="w-full border-separate" style={{ borderSpacing: '0 6px' }}>
+    <table className="w-full text-sm">
       <thead>
-        <tr className="text-left text-sm text-gray-400">
-          <th className="pr-4 font-normal">Series</th>
-          <th className="pr-4 font-normal">Created</th>
-          <th className="pr-4 font-normal">Segments</th>
-          <th />
+        <tr className="border-b border-white/10">
+          <th className={th}>Series</th>
+          <th className={th}>Created</th>
+          <th className={th}>Segments</th>
+          <th className={th} />
         </tr>
       </thead>
       <tbody>
         {segs.map((seg: StudyDicomSeg) => (
-          <tr key={seg.displaySetInstanceUID} className="align-top">
-            <td className="pr-4">{seg.description || 'DICOM SEG'}</td>
-            <td className="whitespace-nowrap pr-4">{seg.date ? seg.date.toLocaleString() : '-'}</td>
-            <td className="pr-4">{seg.segments.length ? seg.segments.join(', ') : '-'}</td>
-            <td className="whitespace-nowrap">
-              <button className={`${rowButton} bg-primary-main`} onClick={run(() => handlers.onLoadDicomSeg(seg))}>
+          <tr key={seg.displaySetInstanceUID} className="border-b border-white/5 hover:bg-white/5">
+            <td className={`${td} max-w-[16rem] truncate`} title={seg.description}>{seg.description || 'DICOM SEG'}</td>
+            <td className={`${td} whitespace-nowrap text-gray-300`}>{fmtDate(seg.date)}</td>
+            <td className={`${td} max-w-[22rem] truncate text-gray-300`} title={seg.segments.join(', ')}>
+              {seg.segments.length ? seg.segments.map(shortClass).join(', ') : '–'}
+            </td>
+            <td className={`${td} whitespace-nowrap text-right`}>
+              <button className={`${btn} bg-primary-main`} onClick={run(() => handlers.onLoadDicomSeg(seg))}>
                 Load
               </button>
             </td>
@@ -199,15 +258,15 @@ function loadSegmentationDialog(
         }
       },
       body: () => (
-        <div className="bg-primary-dark max-h-[60vh] overflow-y-auto p-4 text-white">
+        <div className="bg-primary-dark max-h-[60vh] overflow-y-auto p-3 text-white">
           {saves.length === 0 ? (
-            <p className="text-gray-400">No segmentations saved on the server for this series yet.</p>
+            <p className="py-2 text-sm text-gray-400">No segmentations saved for this series yet.</p>
           ) : (
             <SavesTable saves={saves} handlers={handlers} close={close} run={run} loadedTags={loadedTags} />
           )}
           {dicomSegs.length > 0 && handlers.onLoadDicomSeg && (
             <>
-              <h3 className="mt-5 mb-1 text-base">DICOM SEG in this study</h3>
+              <h3 className="mt-5 mb-1 text-xs font-medium uppercase tracking-wide text-gray-400">DICOM SEG in this study</h3>
               <DicomSegTable segs={dicomSegs} handlers={handlers} run={run} />
             </>
           )}

@@ -6,6 +6,9 @@
 // segmentations (airways optional), so unsaved edits are not in it.
 // Opening the section starts building the PDF in the background (about 10 s
 // on the server, cached there), so "View report" is usually instant.
+// Each row of the saves list has Run / Stop, and "Run all" runs them all: the
+// models one at a time - queue, run and stop are MonaiLabelPanel's
+// (runPipeline) - each result saved; the report opens once the queue is done.
 
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -19,18 +22,32 @@ import './Report.css';
 
 // What the report reads, newest save of each (same rules as the backend).
 // Fissures / airway measures: the newest save holding that tab's results.
-type Needed = { key: string; label: string; models?: string[]; result?: string; required: boolean };
+// step: the pipeline step (MonaiLabelPanel PIPELINE_STEPS) that makes it -
+// Fissure Analysis runs with the lobes, Airway Split with the airways.
+type Needed = { key: string; label: string; models?: string[]; result?: string; required: boolean; step: string };
 const NEEDED: Needed[] = [
-  { key: 'lung', label: 'Lung', models: ['nnunet_lung'], required: true },
-  { key: 'ild', label: 'ILD patterns', models: ['nnunet_ild', 'sam2_ild'], required: true },
-  { key: 'lobes', label: 'Lobes', models: ['nnunet_lobes'], required: true },
-  { key: 'airways', label: 'Airways', models: ['nnunet_airways'], required: false },
-  { key: 'fissures', label: 'Fissure Analysis', result: 'fissures', required: false },
-  { key: 'airwaysplit', label: 'Airway Split', result: 'airwaysplit', required: false },
+  { key: 'lung', label: 'Lung', models: ['nnunet_lung'], required: true, step: 'lung' },
+  { key: 'ild', label: 'ILD patterns', models: ['nnunet_ild', 'sam2_ild'], required: true, step: 'ild' },
+  { key: 'lobes', label: 'Lobes', models: ['nnunet_lobes'], required: true, step: 'lobes' },
+  { key: 'airways', label: 'Airways', models: ['nnunet_airways'], required: false, step: 'airways' },
+  { key: 'fissures', label: 'Fissure Analysis', result: 'fissures', required: false, step: 'lobes' },
+  { key: 'airwaysplit', label: 'Airway Split', result: 'airwaysplit', required: false, step: 'airways' },
 ];
 
 
-type SaveInfo = { tag: string; savedAt: Date | null };
+type PipelineStepInfo = { key: string; label: string; model: string; after?: string };
+type PipelineStatus = { state: 'queued' | 'running' | 'done' | 'failed' | 'stopped'; detail?: string };
+
+interface ReportProps extends ActionTabProps {
+  pipelineSteps?: PipelineStepInfo[];
+  pipeline?: { seriesUID: string | null; steps: Record<string, PipelineStatus> };
+  onPipelineRun?: (keys: string[]) => void;
+  onPipelineStop?: (key: string | null) => void;
+  // Shows a save in the viewer (MonaiLabelPanel.loadSave).
+  onLoadSave?: (seriesUID: string, save: { tag: string; savedAt?: Date | null; results?: any; editedByHand?: boolean }) => Promise<void>;
+}
+
+type SaveInfo = { tag: string; savedAt: Date | null; results?: any; editedByHand?: boolean };
 type Saves = Record<string, SaveInfo | null>;
 
 const ReportIcon = () => (
@@ -52,10 +69,12 @@ function newestSaves(list: any[]): Saves {
         tag: s.tag,
         ts: Number(s.info?.ts) || (s.info?.saved_at ? Date.parse(s.info.saved_at) / 1000 : 0),
         savedAt: s.info?.saved_at ? new Date(s.info.saved_at) : s.info?.ts ? new Date(s.info.ts * 1000) : null,
+        results: s.info?.results,
+        editedByHand: s.info?.edited_by_hand === true || s.info?.edited_by_hand === 'yes',
       }))
       .sort((a, b) => a.ts - b.ts);
     const last = hits[hits.length - 1];
-    out[n.key] = last ? { tag: last.tag, savedAt: last.savedAt } : null;
+    out[n.key] = last ? { tag: last.tag, savedAt: last.savedAt, results: last.results, editedByHand: last.editedByHand } : null;
   });
   return out;
 }
@@ -133,7 +152,7 @@ function ReportViewer({ shown, onClose, onCsv, csvBusy }: { shown: Shown; onClos
   );
 }
 
-const Report = forwardRef<any, ActionTabProps>((props, ref) => {
+const Report = forwardRef<any, ReportProps>((props, ref) => {
   const { isBusy, setBusy, getActiveViewportInfo } = props;
   const { notification, tabId, onSelectActionTab } = useActionTab(props);
   const [saves, setSaves] = useState<Saves | null>(null);
@@ -141,6 +160,7 @@ const Report = forwardRef<any, ActionTabProps>((props, ref) => {
   const [startedAt, setStartedAt] = useState<number>(0);
   const [elapsed, setElapsed] = useState(0);
   const [shown, setShown] = useState<Shown | null>(null);
+  const [loading, setLoading] = useState<string | null>(null); // tag of the save being loaded
   const closeViewer = useCallback(() => {
     setShown((cur) => {
       if (cur) {
@@ -181,18 +201,21 @@ const Report = forwardRef<any, ActionTabProps>((props, ref) => {
     });
   };
 
-  const refreshSaves = useCallback(async () => {
+  // Resolves to the saves found (null if they could not be listed).
+  const refreshSaves = useCallback(async (): Promise<Saves | null> => {
     const uid = seriesUid();
     if (!uid) {
-      return;
+      return null;
     }
     try {
       const r = await props.client().list_labels(uid);
       const next = r?.status === 200 ? newestSaves(r.data) : null;
       setSaves(next);
       startPrefetch(uid, next);
+      return next;
     } catch {
       setSaves(null);
+      return null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.client, getActiveViewportInfo]);
@@ -200,6 +223,23 @@ const Report = forwardRef<any, ActionTabProps>((props, ref) => {
   useImperativeHandle(ref, () => ({
     onEnterActionTab: () => refreshSaves(),
     onLeaveActionTab: () => {},
+    // After a pipeline step saved.
+    refresh: () => refreshSaves(),
+    // The pipeline's queue is done: show the report if it can be built.
+    openReport: async () => {
+      const next = await refreshSaves();
+      const lacking = next ? NEEDED.filter((n) => n.required && !next[n.key]) : NEEDED;
+      if (lacking.length) {
+        notification.show({
+          title: 'Report',
+          message: `All runs finished, but the report still needs: ${lacking.map((n) => n.label).join(', ')}.`,
+          type: 'warning',
+          duration: 8000,
+        });
+        return;
+      }
+      download('pdf', next);
+    },
   }));
 
   useEffect(() => {
@@ -213,13 +253,14 @@ const Report = forwardRef<any, ActionTabProps>((props, ref) => {
   const missing = saves ? NEEDED.filter((n) => n.required && !saves[n.key]) : [];
   const ready = !!saves && missing.length === 0;
 
-  const download = async (format: 'pdf' | 'csv') => {
+  // current: the saves to build from (default: the ones shown).
+  const download = async (format: 'pdf' | 'csv', current: Saves | null = saves) => {
     const uid = seriesUid();
     if (!uid) {
       return;
     }
     const mm = loadBandMm();
-    const key = buildKey(uid, mm, saves);
+    const key = buildKey(uid, mm, current);
     const reuse = format === 'pdf' && prefetch.current?.key === key ? prefetch.current.promise : null;
     setRunning(format);
     setStartedAt(Date.now());
@@ -276,6 +317,13 @@ const Report = forwardRef<any, ActionTabProps>((props, ref) => {
   };
 
   const tone = summary?.level === 'high' ? 'warn' : summary ? 'ok' : undefined;
+
+  const pipelineSteps = props.pipelineSteps || [];
+  const uidNow = seriesUid();
+  const pipelineStatus = props.pipeline?.seriesUID && props.pipeline.seriesUID === uidNow ? props.pipeline.steps : {};
+  const stepActive = (k: string) => ['queued', 'running'].includes(pipelineStatus[k]?.state);
+  const pipelineActive = pipelineSteps.some((st) => stepActive(st.key));
+  const allActive = pipelineSteps.length > 0 && pipelineSteps.every((st) => stepActive(st.key));
   return (
     <div className="tab">
       <input type="checkbox" name="rd" id={tabId} className="tab-switch" defaultValue="report" onClick={onSelectActionTab} />
@@ -285,29 +333,79 @@ const Report = forwardRef<any, ActionTabProps>((props, ref) => {
           {running && <span className="tabBusyIndicator" title="Building…" />}
         </span>
         <SectionSummary
-          text={running ? 'building…' : prepared && saves && prepared === buildKey(seriesUid() || '', loadBandMm(), saves) ? 'ready' : summary ? 'done' : null}
+          text={running ? 'building…' : pipelineActive ? 'pipeline running…' : prepared && saves && prepared === buildKey(seriesUid() || '', loadBandMm(), saves) ? 'ready' : summary ? 'done' : null}
           tone={running ? undefined : tone}
         />
       </label>
       <div className="tab-content">
         <p style={{ fontSize: 'smaller' }}>
           Opens the report on screen (download from there), built from your latest <b>saved</b> segmentations. Save first if you changed anything.
+          {pipelineSteps.length > 0 && <> <b>Run</b> runs a model and saves its result; <b>Run all</b> runs them one after another, then opens the report.</>}
         </p>
 
         <div className="reportSaves">
           {NEEDED.map((n) => {
             const s = saves?.[n.key];
+            const step = pipelineSteps.find((p) => p.key === n.step);
+            const st = step ? pipelineStatus[step.key] : undefined;
+            const active = !!step && stepActive(step.key);
+            // While the step is queued / running / just ended, its state replaces the date.
+            const stepText = st
+              ? st.state === 'queued' ? 'queued' : st.state === 'running' ? st.detail || 'running…' : st.state !== 'done' ? st.detail || st.state : null
+              : null;
             return (
-              <div key={n.key} className={`reportSave ${s ? 'have' : n.required ? 'need' : 'optional'}`}>
-                <span className="reportSaveMark">{s ? '✓' : n.required ? '✗' : '–'}</span>
+              <div key={n.key} className={`reportSave ${s ? 'have' : n.required ? 'need' : 'optional'} ${st ? `step-${st.state}` : ''}`}>
+                <span className="reportSaveMark">
+                  {st?.state === 'running' ? <span className="airwaySplitSpinner" /> : s ? '✓' : n.required ? '✗' : '–'}
+                </span>
                 <span className="reportSaveName">{n.label}{!n.required && <i> (optional)</i>}</span>
-                <span className="reportSaveDate">{s ? fmtDate(s.savedAt) : saves ? (n.required ? 'not saved' : 'none') : ''}</span>
+                <span className="reportSaveDate" title={stepText || undefined}>
+                  {stepText ?? (s ? fmtDate(s.savedAt) : saves ? (n.required ? 'not saved' : 'none') : '')}
+                </span>
+                {s && (
+                  <button className="reportRunBtn" onClick={async () => {
+                    setLoading(s.tag);
+                    try {
+                      await props.onLoadSave?.(uidNow, s);
+                    } finally {
+                      setLoading(null);
+                    }
+                  }}
+                    disabled={!uidNow || !!loading || pipelineActive}
+                    title={pipelineActive ? 'Wait for the runs to finish' : `Show this save (${fmtDate(s.savedAt)}) in the viewer`}>
+                    {loading === s.tag ? '…' : 'Load'}
+                  </button>
+                )}
+                {step && (active ? (
+                  <button className="reportRunBtn stop" onClick={() => props.onPipelineStop?.(step.key)}
+                    title={st?.state === 'queued' ? 'Remove from the queue' : 'Stop this run'}>
+                    Stop
+                  </button>
+                ) : (
+                  <button className="reportRunBtn" onClick={() => props.onPipelineRun?.([step.key])} disabled={!uidNow}
+                    title={step.after ? `Run ${step.model} with ${step.label.split('+')[1]?.trim() || 'its analysis'} and save the result` : `Run ${step.model} and save the result`}>
+                    Run
+                  </button>
+                ))}
               </div>
             );
           })}
-          <button className="reportRefresh" onClick={refreshSaves} disabled={!!running} title="Check the saves again">
-            ↻
-          </button>
+          <div className="reportSavesFooter">
+            {pipelineSteps.length > 0 && (
+              <button className="reportRunBtn primary" onClick={() => props.onPipelineRun?.(pipelineSteps.map((p) => p.key))}
+                disabled={!uidNow || allActive} title="Run every model one at a time, save each result, then open the report">
+                Run all
+              </button>
+            )}
+            {pipelineActive && (
+              <button className="reportRunBtn stop" onClick={() => props.onPipelineStop?.(null)}>
+                Stop all
+              </button>
+            )}
+            <button className="reportRefresh" onClick={() => refreshSaves()} disabled={!!running} title="Check the saves again">
+              ↻
+            </button>
+          </div>
         </div>
         {saves && missing.length > 0 && (
           <div className="reportHint">

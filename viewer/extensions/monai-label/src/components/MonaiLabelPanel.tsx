@@ -101,6 +101,16 @@ const LoadIcon = () => (
 );
 
 
+// The automated pipeline's steps (Report section), in run order. after: the
+// analysis run on the model's result before it is saved.
+type PipelineStep = { key: string; label: string; model: string; after?: 'fissures' | 'airwaysplit' };
+const PIPELINE_STEPS: PipelineStep[] = [
+  { key: 'lung', label: 'Lung', model: 'nnunet_lung' },
+  { key: 'ild', label: 'ILD patterns', model: 'nnunet_ild' },
+  { key: 'lobes', label: 'Lobes + fissure analysis', model: 'nnunet_lobes', after: 'fissures' },
+  { key: 'airways', label: 'Airways + airway split', model: 'nnunet_airways', after: 'airwaysplit' },
+];
+
 export default class MonaiLabelPanel extends Component<any, any> {
   static propTypes = {
     commandsManager: PropTypes.any,
@@ -156,6 +166,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
       // Names of the classes with voxels in the segmentation now (null =
       // not checked yet) - the sections' class lists and "Needs" use it.
       presentClasses: null,
+      // The automated pipeline (Report section): {seriesUID, steps: {key:
+      // {state, detail}}} - see runPipeline.
+      pipeline: { seriesUID: null, steps: {} },
     };
   }
 
@@ -214,9 +227,10 @@ export default class MonaiLabelPanel extends Component<any, any> {
       this.props.servicesManager.services;
     const { viewports, activeViewportId } = viewportGridService.getState();
     const viewport = viewports.get(activeViewportId);
-    const displaySet = displaySetService.getDisplaySetByUID(
-      viewport.displaySetInstanceUIDs[0]
-    );
+    // No active viewport yet (OHIF still building the layout, e.g. on page
+    // load): both undefined - renders (Report's scan check) call this too.
+    const uid = viewport?.displaySetInstanceUIDs?.[0];
+    const displaySet = uid ? displaySetService.getDisplaySetByUID(uid) : undefined;
 
     // viewportId = viewport.viewportId
     // SeriesInstanceUID = displaySet.SeriesInstanceUID;
@@ -372,6 +386,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.setState({ info: info });
     this.setState({ isDataReady: true }); // Mark as ready
     this.setState({ options: {} });
+    this.checkNewScanSoon();
     return true;
   };
 
@@ -751,6 +766,261 @@ export default class MonaiLabelPanel extends Component<any, any> {
     }
   };
 
+  // ---- Automated pipeline (Report section) ----
+  // Runs the report's models one at a time from a queue on this page, each
+  // shown in the viewer and saved automatically (its own save, model and
+  // results, like a manual Run + Save). Lobes are followed by Fissure
+  // Analysis and airways by Airway Split, in the same step, since both need
+  // that model's result in the viewer. When the queue runs dry after
+  // finishing something, the report opens. Queued steps can be dropped and
+  // the running one stopped (also on the server, see MonaiLabelClient.infer).
+  pipelineSteps = (): PipelineStep[] => {
+    const models = this.state.info?.data?.models || {};
+    const labels: string[] = this.state.info?.labels || [];
+    const has = (names: string[]) => names.every((n) => labels.includes(n));
+    return PIPELINE_STEPS.filter((s) => models[s.model]).map((s) => ({
+      ...s,
+      after:
+        s.after === 'fissures' && !has([...LOBE_CLASSES, ...FISSURE_CLASSES])
+          ? undefined
+          : s.after === 'airwaysplit' && !has(['airway', 'trachea', 'bronchi'])
+            ? undefined
+            : s.after,
+    }));
+  };
+
+  private pipelineQueue: { key: string; seriesUID: string }[] = [];
+  private pipelineCurrent: { key: string; stopper: AbortController } | null = null;
+  // What the current batch (since the queue was last empty) did.
+  private pipelineBatch = { done: 0, stopped: 0 };
+
+  setPipelineStep = (seriesUID: string, key: string, step: { state: string; detail?: string }) => {
+    this.setState((prev: any) => {
+      const same = prev.pipeline.seriesUID === seriesUID;
+      return {
+        pipeline: {
+          seriesUID,
+          steps: { ...(same ? prev.pipeline.steps : {}), [key]: step },
+        },
+      };
+    });
+  };
+
+  // keys: the steps to queue (already queued or running ones are skipped).
+  runPipeline = (keys: string[]) => {
+    const { displaySet } = this.getActiveViewportInfo();
+    const seriesUID = displaySet?.SeriesInstanceUID;
+    if (!seriesUID) {
+      return;
+    }
+    const known = this.pipelineSteps().map((s) => s.key);
+    for (const key of keys) {
+      if (!known.includes(key)) {
+        continue;
+      }
+      const busy =
+        (this.pipelineCurrent?.key === key) ||
+        this.pipelineQueue.some((q) => q.key === key && q.seriesUID === seriesUID);
+      if (busy) {
+        continue;
+      }
+      this.pipelineQueue.push({ key, seriesUID });
+      this.setPipelineStep(seriesUID, key, { state: 'queued' });
+    }
+    this.pumpPipeline();
+  };
+
+  // key null: stop everything (the queue and the running step).
+  stopPipeline = (key: string | null) => {
+    const dropped = this.pipelineQueue.filter((q) => key === null || q.key === key);
+    this.pipelineQueue = this.pipelineQueue.filter((q) => !dropped.includes(q));
+    dropped.forEach((q) => this.setPipelineStep(q.seriesUID, q.key, { state: 'stopped', detail: 'removed from the queue' }));
+    this.pipelineBatch.stopped += dropped.length;
+    const cur = this.pipelineCurrent;
+    if (cur && (key === null || cur.key === key) && !cur.stopper.signal.aborted) {
+      cur.stopper.abort();
+      this.pipelineBatch.stopped++;
+    }
+  };
+
+  pumpPipeline = async () => {
+    if (this.pipelineCurrent || this.unmounted) {
+      return;
+    }
+    const next = this.pipelineQueue.shift();
+    if (!next) {
+      return;
+    }
+    const stopper = new AbortController();
+    this.pipelineCurrent = { key: next.key, stopper };
+    this.setBusy('pipeline', true);
+    let outcome: { state: string; detail?: string };
+    try {
+      outcome = await this.runPipelineStep(next.key, next.seriesUID, stopper.signal);
+    } catch (e) {
+      console.error('Pipeline step failed', next.key, e);
+      outcome = { state: 'failed', detail: describeError(e) };
+    }
+    if (stopper.signal.aborted && outcome.state !== 'done') {
+      outcome = { state: 'stopped' };
+    }
+    this.setPipelineStep(next.seriesUID, next.key, outcome);
+    if (outcome.state === 'done') {
+      this.pipelineBatch.done++;
+    }
+    this.pipelineCurrent = null;
+    this.setBusy('pipeline', false);
+    this.actions['report']?.current?.refresh?.();
+    if (this.pipelineQueue.length) {
+      this.pumpPipeline();
+      return;
+    }
+    const batch = this.pipelineBatch;
+    this.pipelineBatch = { done: 0, stopped: 0 };
+    const { displaySet } = this.getActiveViewportInfo();
+    if (batch.done && !batch.stopped && displaySet?.SeriesInstanceUID === next.seriesUID) {
+      this.actions['report']?.current?.openReport?.();
+    }
+  };
+
+  // One step: run the model, show it, run its analysis, save. Resolves to the
+  // step's final {state, detail}.
+  runPipelineStep = async (key: string, seriesUID: string, signal: AbortSignal) => {
+    const step = this.pipelineSteps().find((s) => s.key === key);
+    const say = (detail: string) => this.setPipelineStep(seriesUID, key, { state: 'running', detail });
+    const failed = (detail: string) => ({ state: 'failed', detail });
+    if (!step) {
+      return failed('this model is not on the server');
+    }
+    const scanNow = () => this.getActiveViewportInfo().displaySet;
+    if (scanNow()?.SeriesInstanceUID !== seriesUID) {
+      return failed('another scan is open now');
+    }
+
+    // The model needs the whole CT in the viewer first.
+    const displaySet = scanNow();
+    const volumeId = `${displaySet.volumeLoaderSchema}:${displaySet.displaySetInstanceUID}`;
+    while (!cache.getVolume(volumeId)?.loadStatus?.loaded) {
+      if (signal.aborted) {
+        return { state: 'stopped' };
+      }
+      say('waiting for the scan to load…');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+
+    say('starting…');
+    const config = this.onOptionsConfig();
+    const params = { ...(config?.infer?.[step.model] || {}) };
+    const response = await this.client().infer(
+      step.model,
+      seriesUID,
+      params,
+      undefined,
+      undefined,
+      (status) => {
+        if (status.state === 'queued') {
+          say(`waiting for ${status.ahead} other AI run${status.ahead === 1 ? '' : 's'}…`);
+        } else {
+          const p = status.progress;
+          const pct = p && p.total ? Math.floor((p.done * 100) / p.total) : null;
+          say(pct === null ? 'preparing…' : pct >= 100 ? 'finishing…' : `${step.model} ${pct}%`);
+        }
+      },
+      signal
+    );
+    if (signal.aborted) {
+      return { state: 'stopped' };
+    }
+    if (response?.status !== 200) {
+      return failed(describeError(response));
+    }
+    if (scanNow()?.SeriesInstanceUID !== seriesUID) {
+      return failed('another scan was opened while it ran');
+    }
+    say('showing the result…');
+    // false: the layer was not ready and nothing was drawn - saving now would
+    // store the previous step's labelmap under this model's name.
+    if ((await this.updateView(response, step.model, this.state.info.modelLabelNames[step.model])) === false) {
+      return failed('the result could not be shown - run it again');
+    }
+    this.onModelUsed(step.model);
+
+    const results: any = {};
+    let note = '';
+    if (step.after === 'fissures') {
+      say('analysing the fissures…');
+      const r = await this.analyseFissures({ isotropic: true });
+      if (r) {
+        results.fissures = r;
+        this.setResult('fissures', r);
+      } else {
+        note = ' (fissure analysis failed)';
+      }
+    } else if (step.after === 'airwaysplit') {
+      say('splitting the airways…');
+      const r = await this.splitAirways();
+      if (r) {
+        results.airwaysplit = r;
+        this.setResult('airwaysplit', r);
+      } else {
+        note = ' (airway split failed)';
+      }
+    }
+    if (signal.aborted) {
+      return { state: 'stopped', detail: 'not saved' };
+    }
+
+    say('saving…');
+    const saved = await this.saveToServer(this.encodeSegmentation(), {
+      model: step.model,
+      results,
+      editedByHand: false,
+    });
+    if (!saved) {
+      return failed(saved === null ? 'the model found nothing to save' : 'saving failed');
+    }
+    return { state: 'done', detail: `saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${note}` };
+  };
+
+  // A scan this user has never saved anything for: open the Report section
+  // (its automated pipeline) and say so - once per scan per page.
+  private checkedScans = new Set<string>();
+  private newScanTimer = null;
+  checkNewScanSoon = () => {
+    clearTimeout(this.newScanTimer);
+    this.newScanTimer = setTimeout(this.checkNewScan, 800);
+  };
+
+  checkNewScan = async () => {
+    if (this.unmounted || !this.state.isDataReady) {
+      return;
+    }
+    let seriesUID;
+    try {
+      seriesUID = this.getActiveViewportInfo().displaySet?.SeriesInstanceUID;
+    } catch (e) {
+      return; // no viewport yet
+    }
+    if (!seriesUID || this.checkedScans.has(seriesUID)) {
+      return;
+    }
+    this.checkedScans.add(seriesUID);
+    const r = await this.client().list_labels(seriesUID);
+    if (r?.status !== 200 || !Array.isArray(r.data) || r.data.length || !this.pipelineSteps().length) {
+      return;
+    }
+    const input = document.getElementById('tab-10') as HTMLInputElement | null; // the Report section
+    if (input && !input.checked) {
+      input.click();
+    }
+    this.notification.show({
+      title: 'New scan',
+      message: 'Nothing saved for this scan yet - "Run all" in the Report section runs every model, saves each result and opens the report.',
+      type: 'info',
+      duration: 8000,
+    });
+  };
+
   // With a 3D view open, its surfaces are built after a load (in a worker,
   // class by class - seconds to a minute). Shows a loading message until
   // they're drawn: some surface is there and no new one came for 2 s (at most
@@ -948,7 +1218,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
         type: 'error',
         duration: 10000,
       });
-      return;
+      return false; // nothing written (the pipeline must not save then)
     }
     const { voxelManager } = volumeLoadObject;
     const [width, height, depth] = volumeLoadObject.dimensions || [];
@@ -1059,6 +1329,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
     // One compact undo step for the whole result - no full-volume diff.
     annotationHistory.recordReplace(() => writeLabelmap(volumeLoadObject, convertedData), convertedData);
     console.log("updated the segmentation's scalar data");
+    return true;
   };
 
   openConfigurations = (e) => {
@@ -1252,6 +1523,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
     this.viewportSubscriptions.forEach((s) => s?.unsubscribe?.());
     this.viewportSubscriptions = [];
     clearTimeout(this.restoreTimer);
+    clearTimeout(this.newScanTimer);
   }
 
   // Switching layouts (e.g. 3D and back to 2D) rebuilds the viewports, and
@@ -1265,6 +1537,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
   watchViewports = () => {
     const { cornerstoneViewportService, viewportGridService } = this.props.servicesManager.services;
     const later = () => {
+      this.checkNewScanSoon();
       clearTimeout(this.restoreTimer);
       // Twice: OHIF may still be rebuilding the viewports at the first try.
       this.restoreTimer = setTimeout(async () => {
@@ -1506,7 +1779,12 @@ export default class MonaiLabelPanel extends Component<any, any> {
   // 'save-<timestamp>' tag; the server writes the .nrrd (backend/lib/label_upload.py).
   // Returns true/false, or null if there was nothing to save (already
   // reported); callers own the success/failure notification.
-  saveToServer = async (encoded = this.encodeSegmentation()) => {
+  // overrides (the automated pipeline): {model, results, editedByHand} in
+  // place of the last used model, every tab's results and the edit history.
+  saveToServer = async (
+    encoded = this.encodeSegmentation(),
+    overrides: { model?: string; results?: any; editedByHand?: boolean } = {}
+  ) => {
     if (!encoded) {
       return null;
     }
@@ -1518,16 +1796,16 @@ export default class MonaiLabelPanel extends Component<any, any> {
         displaySet.SeriesInstanceUID,
         body,
         {
-          model: this.lastUsedModel || '',
+          model: overrides.model ?? (this.lastUsedModel || ''),
           classes: encoded.classes,
           geometry: encoded.geometry,
           study_instance_uid: displaySet.StudyInstanceUID,
           series_instance_uid: displaySet.SeriesInstanceUID,
           saved_at: savedAt.toISOString(),
           // The tabs' result tables (Airway Split, Fissure Analysis, ...).
-          results: this.savedResults(),
+          results: overrides.results ?? this.savedResults(),
           // Hand edits (brush) since loading, or in a loaded save: the report's summary.
-          edited_by_hand: this.loadedEditedByHand || annotationHistory.hasManualEdits(),
+          edited_by_hand: overrides.editedByHand ?? (this.loadedEditedByHand || annotationHistory.hasManualEdits()),
         },
         `save-${savedAt.getTime()}`,
         'label.ildrle'
@@ -1818,6 +2096,50 @@ export default class MonaiLabelPanel extends Component<any, any> {
 
   // Opens the list of this series' saves on the server (Load / Download /
   // Delete each), which also offers loading a .nrrd file from the computer.
+  // Shows one server save in the viewer (Load dialog, Report section's Load),
+  // with its result tables. save: {tag, savedAt?, results?, editedByHand?}.
+  loadSave = async (
+    seriesUID: string,
+    save: { tag: string; savedAt?: Date | null; results?: any; editedByHand?: boolean }
+  ) => {
+    const nid = `load-${Date.now()}`;
+    this.notification.show({ id: nid, title: 'MONAI Label', message: 'Loading segmentation...', type: 'loading' });
+    try {
+      // Run-length encoded by the server (lib/user_context.py), so the
+      // browser never decompresses the whole volume itself.
+      const r = await this.client().download_label_rle(seriesUID, save.tag);
+      if (r.status !== 200) {
+        throw new Error(describeError(r));
+      }
+      const meta = JSON.parse(r.headers?.['x-label-meta'] || '{}');
+      const total = (meta.sizes || []).reduce((a, b) => a * b, 1);
+      await this.onImportSegmentationFile(
+        { name: `the save from ${save.savedAt?.toLocaleString() ?? save.tag}` },
+        {
+          fromServer: true,
+          loadedTags: [save.tag],
+          nid,
+          loaded: {
+            sizes: meta.sizes || [],
+            keys: meta.keys || {},
+            decode: (lut) => decodeLabelmap(r.data as ArrayBuffer, total, lut).data,
+          },
+        }
+      );
+      // That save's result tables (none for saves made before they were stored).
+      this.setState({ results: save.results || {} });
+      this.loadedEditedByHand = !!save.editedByHand;
+    } catch (err) {
+      this.notification.hide(nid);
+      this.notification.show({
+        title: 'MONAI Label',
+        message: `Loading the segmentation failed: ${err?.message || err}`,
+        type: 'error',
+        duration: 8000,
+      });
+    }
+  };
+
   onClickLoadSegmentation = async (e) => {
     e?.preventDefault();
     const { displaySet } = this.getActiveViewportInfo();
@@ -1872,39 +2194,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
     const { uiDialogService } = this.props.servicesManager.services;
     const loadedTags = this.loadedSaves?.seriesUID === seriesUID ? this.loadedSaves.tags : [];
     loadSegmentationDialog(uiDialogService, saves, {
-      onLoad: async save => {
-        const nid = `load-${Date.now()}`;
-        this.notification.show({ id: nid, title: 'MONAI Label', message: 'Loading segmentation...', type: 'loading' });
-        try {
-          // Run-length encoded by the server (lib/user_context.py), so the
-          // browser never decompresses the whole volume itself.
-          const r = await this.client().download_label_rle(seriesUID, save.tag);
-          if (r.status !== 200) {
-            throw new Error(describeError(r));
-          }
-          const meta = JSON.parse(r.headers?.['x-label-meta'] || '{}');
-          const total = (meta.sizes || []).reduce((a, b) => a * b, 1);
-          await this.onImportSegmentationFile(
-            { name: `the save from ${save.savedAt?.toLocaleString() ?? save.tag}` },
-            {
-              fromServer: true,
-              loadedTags: [save.tag],
-              nid,
-              loaded: {
-                sizes: meta.sizes || [],
-                keys: meta.keys || {},
-                decode: (lut) => decodeLabelmap(r.data as ArrayBuffer, total, lut).data,
-              },
-            }
-          );
-          // That save's result tables (none for saves made before they were stored).
-          this.setState({ results: save.results || {} });
-          this.loadedEditedByHand = !!save.editedByHand;
-        } catch (err) {
-          this.notification.hide(nid);
-          failed('Loading the segmentation', err);
-        }
-      },
+      onLoad: (save) => this.loadSave(seriesUID, save),
       onLoadMerged: picked => this.loadMerged(seriesUID, picked, null),
       onDownload: async save => {
         try {
@@ -1926,6 +2216,31 @@ export default class MonaiLabelPanel extends Component<any, any> {
         } else {
           this.notification.show({ title: 'MONAI Label', message: 'Saved segmentation deleted', type: 'success', duration: 3000 });
         }
+        this.onClickLoadSegmentation(null); // reopen with the updated list
+      },
+      onDeleteMany: async (picked) => {
+        const nid = `delete-${Date.now()}`;
+        this.notification.show({ id: nid, title: 'MONAI Label', message: `Deleting ${picked.length} saved segmentations...`, type: 'loading' });
+        let errors = 0;
+        let lastError = '';
+        for (const save of picked) {
+          const r = await this.client().remove_label(seriesUID, save.tag);
+          if (r.status !== 200) {
+            errors++;
+            lastError = describeError(r);
+          }
+        }
+        const deleted = picked.length - errors;
+        this.notification.show({
+          id: nid,
+          title: 'MONAI Label',
+          message: errors
+            ? `Deleted ${deleted} of ${picked.length} - ${errors} failed: ${lastError}`
+            : `${deleted} saved segmentation${deleted === 1 ? '' : 's'} deleted`,
+          type: errors ? 'error' : 'success',
+          duration: errors ? 8000 : 3000,
+        });
+        this.actions['report']?.current?.refresh?.();
         this.onClickLoadSegmentation(null); // reopen with the updated list
       },
       onLoadDicomSeg: (seg) => this.loadDicomSeg(seg),
@@ -2314,6 +2629,11 @@ export default class MonaiLabelPanel extends Component<any, any> {
               result={this.state.results['report']}
               onResult={(r) => this.setResult('report', r)}
               onSelectActionTab={this.onSelectActionTab}
+              pipelineSteps={this.pipelineSteps()}
+              pipeline={this.state.pipeline}
+              onPipelineRun={this.runPipeline}
+              onPipelineStop={this.stopPipeline}
+              onLoadSave={this.loadSave}
               getActiveViewportInfo={this.getActiveViewportInfo}
               servicesManager={this.props.servicesManager}
             />
