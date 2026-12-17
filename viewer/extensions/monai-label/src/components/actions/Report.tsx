@@ -23,19 +23,19 @@ import './Report.css';
 // What the report reads, newest save of each (same rules as the backend).
 // Fissures / airway measures: the newest save holding that tab's results.
 // step: the pipeline step (MonaiLabelPanel PIPELINE_STEPS) that makes it -
-// Fissure Analysis runs with the lobes, Airway Split with the airways.
+// Fissure Analysis / Airway Split analyse the newest lobes / airways save.
 type Needed = { key: string; label: string; models?: string[]; result?: string; required: boolean; step: string };
 const NEEDED: Needed[] = [
   { key: 'lung', label: 'Lung', models: ['nnunet_lung'], required: true, step: 'lung' },
   { key: 'ild', label: 'ILD patterns', models: ['nnunet_ild', 'sam2_ild'], required: true, step: 'ild' },
   { key: 'lobes', label: 'Lobes', models: ['nnunet_lobes'], required: true, step: 'lobes' },
   { key: 'airways', label: 'Airways', models: ['nnunet_airways'], required: false, step: 'airways' },
-  { key: 'fissures', label: 'Fissure Analysis', result: 'fissures', required: false, step: 'lobes' },
-  { key: 'airwaysplit', label: 'Airway Split', result: 'airwaysplit', required: false, step: 'airways' },
+  { key: 'fissures', label: 'Fissure Analysis', result: 'fissures', required: false, step: 'fissures' },
+  { key: 'airwaysplit', label: 'Airway Split', result: 'airwaysplit', required: false, step: 'airwaysplit' },
 ];
 
 
-type PipelineStepInfo = { key: string; label: string; model: string; after?: string };
+type PipelineStepInfo = { key: string; label: string; model: string; analysis?: string };
 type PipelineStatus = { state: 'queued' | 'running' | 'done' | 'failed' | 'stopped'; detail?: string };
 
 interface ReportProps extends ActionTabProps {
@@ -44,7 +44,7 @@ interface ReportProps extends ActionTabProps {
   onPipelineRun?: (keys: string[]) => void;
   onPipelineStop?: (key: string | null) => void;
   // Shows a save in the viewer (MonaiLabelPanel.loadSave).
-  onLoadSave?: (seriesUID: string, save: { tag: string; savedAt?: Date | null; results?: any; editedByHand?: boolean }) => Promise<void>;
+  onLoadSave?: (seriesUID: string, save: { tag: string; savedAt?: Date | null; results?: any; editedByHand?: boolean }) => Promise<unknown>;
 }
 
 type SaveInfo = { tag: string; savedAt: Date | null; results?: any; editedByHand?: boolean };
@@ -340,7 +340,7 @@ const Report = forwardRef<any, ReportProps>((props, ref) => {
       <div className="tab-content">
         <p style={{ fontSize: 'smaller' }}>
           Opens the report on screen (download from there), built from your latest <b>saved</b> segmentations. Save first if you changed anything.
-          {pipelineSteps.length > 0 && <> <b>Run</b> runs a model and saves its result; <b>Run all</b> runs them one after another, then opens the report.</>}
+          {pipelineSteps.length > 0 && <> <b>Run</b> runs a model (or an analysis of its newest save) and saves the result; <b>Run all</b> runs them one after another, then opens the report.</>}
         </p>
 
         <div className="reportSaves">
@@ -383,7 +383,7 @@ const Report = forwardRef<any, ReportProps>((props, ref) => {
                   </button>
                 ) : (
                   <button className="reportRunBtn" onClick={() => props.onPipelineRun?.([step.key])} disabled={!uidNow}
-                    title={step.after ? `Run ${step.model} with ${step.label.split('+')[1]?.trim() || 'its analysis'} and save the result` : `Run ${step.model} and save the result`}>
+                    title={step.analysis ? `Run the ${step.label.toLowerCase()} on the newest ${step.model} save and save it with the result` : `Run ${step.model} and save the result`}>
                     Run
                   </button>
                 ))}

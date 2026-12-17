@@ -101,14 +101,18 @@ const LoadIcon = () => (
 );
 
 
-// The automated pipeline's steps (Report section), in run order. after: the
-// analysis run on the model's result before it is saved.
-type PipelineStep = { key: string; label: string; model: string; after?: 'fissures' | 'airwaysplit' };
+// The automated pipeline's steps (Report section), in run order. A model
+// step runs that model and saves its result; an analysis step (fissures,
+// airway split) loads the newest save of `model`, analyses it and saves it
+// again with the analysis' results.
+type PipelineStep = { key: string; label: string; model: string; analysis?: 'fissures' | 'airwaysplit' };
 const PIPELINE_STEPS: PipelineStep[] = [
   { key: 'lung', label: 'Lung', model: 'nnunet_lung' },
   { key: 'ild', label: 'ILD patterns', model: 'nnunet_ild' },
-  { key: 'lobes', label: 'Lobes + fissure analysis', model: 'nnunet_lobes', after: 'fissures' },
-  { key: 'airways', label: 'Airways + airway split', model: 'nnunet_airways', after: 'airwaysplit' },
+  { key: 'lobes', label: 'Lobes', model: 'nnunet_lobes' },
+  { key: 'fissures', label: 'Fissure analysis', model: 'nnunet_lobes', analysis: 'fissures' },
+  { key: 'airways', label: 'Airways', model: 'nnunet_airways' },
+  { key: 'airwaysplit', label: 'Airway split', model: 'nnunet_airways', analysis: 'airwaysplit' },
 ];
 
 export default class MonaiLabelPanel extends Component<any, any> {
@@ -778,15 +782,12 @@ export default class MonaiLabelPanel extends Component<any, any> {
     const models = this.state.info?.data?.models || {};
     const labels: string[] = this.state.info?.labels || [];
     const has = (names: string[]) => names.every((n) => labels.includes(n));
-    return PIPELINE_STEPS.filter((s) => models[s.model]).map((s) => ({
-      ...s,
-      after:
-        s.after === 'fissures' && !has([...LOBE_CLASSES, ...FISSURE_CLASSES])
-          ? undefined
-          : s.after === 'airwaysplit' && !has(['airway', 'trachea', 'bronchi'])
-            ? undefined
-            : s.after,
-    }));
+    return PIPELINE_STEPS.filter(
+      (s) =>
+        models[s.model] &&
+        (s.analysis !== 'fissures' || has([...LOBE_CLASSES, ...FISSURE_CLASSES])) &&
+        (s.analysis !== 'airwaysplit' || has(['airway', 'trachea', 'bronchi']))
+    );
   };
 
   private pipelineQueue: { key: string; seriesUID: string }[] = [];
@@ -883,8 +884,8 @@ export default class MonaiLabelPanel extends Component<any, any> {
     }
   };
 
-  // One step: run the model, show it, run its analysis, save. Resolves to the
-  // step's final {state, detail}.
+  // One step: run the model, show it and save it - or, for an analysis step,
+  // see runAnalysisStep. Resolves to the step's final {state, detail}.
   runPipelineStep = async (key: string, seriesUID: string, signal: AbortSignal) => {
     const step = this.pipelineSteps().find((s) => s.key === key);
     const say = (detail: string) => this.setPipelineStep(seriesUID, key, { state: 'running', detail });
@@ -895,6 +896,9 @@ export default class MonaiLabelPanel extends Component<any, any> {
     const scanNow = () => this.getActiveViewportInfo().displaySet;
     if (scanNow()?.SeriesInstanceUID !== seriesUID) {
       return failed('another scan is open now');
+    }
+    if (step.analysis) {
+      return this.runAnalysisStep(step, seriesUID, signal, say);
     }
 
     // The model needs the whole CT in the viewer first.
@@ -944,28 +948,6 @@ export default class MonaiLabelPanel extends Component<any, any> {
       return failed('the result could not be shown - run it again');
     }
     this.onModelUsed(step.model);
-
-    const results: any = {};
-    let note = '';
-    if (step.after === 'fissures') {
-      say('analysing the fissures…');
-      const r = await this.analyseFissures({ isotropic: true });
-      if (r) {
-        results.fissures = r;
-        this.setResult('fissures', r);
-      } else {
-        note = ' (fissure analysis failed)';
-      }
-    } else if (step.after === 'airwaysplit') {
-      say('splitting the airways…');
-      const r = await this.splitAirways();
-      if (r) {
-        results.airwaysplit = r;
-        this.setResult('airwaysplit', r);
-      } else {
-        note = ' (airway split failed)';
-      }
-    }
     if (signal.aborted) {
       return { state: 'stopped', detail: 'not saved' };
     }
@@ -973,13 +955,82 @@ export default class MonaiLabelPanel extends Component<any, any> {
     say('saving…');
     const saved = await this.saveToServer(this.encodeSegmentation(), {
       model: step.model,
-      results,
+      results: {},
       editedByHand: false,
     });
     if (!saved) {
       return failed(saved === null ? 'the model found nothing to save' : 'saving failed');
     }
-    return { state: 'done', detail: `saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${note}` };
+    return { state: 'done', detail: `saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` };
+  };
+
+  // Fissure analysis / airway split: loads the newest save of the step's
+  // model (the lobes / airways, by the model or corrected by hand), analyses
+  // it and saves it again with the result added - same labelmap, so the
+  // report reads both from that save.
+  runAnalysisStep = async (
+    step: PipelineStep,
+    seriesUID: string,
+    signal: AbortSignal,
+    say: (detail: string) => void
+  ) => {
+    const failed = (detail: string) => ({ state: 'failed', detail });
+    const source = PIPELINE_STEPS.find((s) => s.model === step.model && !s.analysis);
+    say('finding the saved result…');
+    const r = await this.client().list_labels(seriesUID);
+    if (r?.status !== 200 || !Array.isArray(r.data)) {
+      return failed(`could not list the saves: ${describeError(r)}`);
+    }
+    const ts = (s) => Number(s.info?.ts) || (s.info?.saved_at ? Date.parse(s.info.saved_at) / 1000 : 0);
+    const newest = r.data
+      .filter((s) => s?.info?.model === step.model)
+      .sort((a, b) => ts(a) - ts(b))
+      .pop();
+    if (!newest) {
+      return failed(`run ${source?.label ?? step.model} first`);
+    }
+    if (signal.aborted) {
+      return { state: 'stopped' };
+    }
+    const editedByHand = newest.info?.edited_by_hand === true || newest.info?.edited_by_hand === 'yes';
+    say('loading it…');
+    const loaded = await this.loadSave(seriesUID, {
+      tag: newest.tag,
+      savedAt: newest.info?.saved_at ? new Date(newest.info.saved_at) : null,
+      results: newest.info?.results,
+      editedByHand,
+    });
+    if (!loaded) {
+      return failed('loading the saved result failed');
+    }
+    if (this.getActiveViewportInfo().displaySet?.SeriesInstanceUID !== seriesUID) {
+      return failed('another scan was opened while it ran');
+    }
+    if (signal.aborted) {
+      return { state: 'stopped' };
+    }
+
+    say(step.analysis === 'fissures' ? 'analysing the fissures…' : 'splitting the airways…');
+    const result =
+      step.analysis === 'fissures' ? await this.analyseFissures({ isotropic: true }) : await this.splitAirways();
+    if (!result) {
+      return failed(step.analysis === 'fissures' ? 'the fissure analysis failed' : 'the airway split failed');
+    }
+    this.setResult(step.analysis, result);
+    if (signal.aborted) {
+      return { state: 'stopped', detail: 'not saved' };
+    }
+
+    say('saving…');
+    const saved = await this.saveToServer(this.encodeSegmentation(), {
+      model: step.model,
+      results: { ...(newest.info?.results || {}), [step.analysis]: result },
+      editedByHand,
+    });
+    if (!saved) {
+      return failed('saving failed');
+    }
+    return { state: 'done', detail: `saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` };
   };
 
   // A scan this user has never saved anything for: open the Report section
@@ -2101,7 +2152,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
   loadSave = async (
     seriesUID: string,
     save: { tag: string; savedAt?: Date | null; results?: any; editedByHand?: boolean }
-  ) => {
+  ): Promise<boolean> => {
     const nid = `load-${Date.now()}`;
     this.notification.show({ id: nid, title: 'MONAI Label', message: 'Loading segmentation...', type: 'loading' });
     try {
@@ -2113,7 +2164,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       }
       const meta = JSON.parse(r.headers?.['x-label-meta'] || '{}');
       const total = (meta.sizes || []).reduce((a, b) => a * b, 1);
-      await this.onImportSegmentationFile(
+      const ok = await this.onImportSegmentationFile(
         { name: `the save from ${save.savedAt?.toLocaleString() ?? save.tag}` },
         {
           fromServer: true,
@@ -2126,9 +2177,13 @@ export default class MonaiLabelPanel extends Component<any, any> {
           },
         }
       );
+      if (!ok) {
+        return false; // onImportSegmentationFile said why
+      }
       // That save's result tables (none for saves made before they were stored).
       this.setState({ results: save.results || {} });
       this.loadedEditedByHand = !!save.editedByHand;
+      return true;
     } catch (err) {
       this.notification.hide(nid);
       this.notification.show({
@@ -2137,6 +2192,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
         type: 'error',
         duration: 8000,
       });
+      return false;
     }
   };
 
@@ -2428,6 +2484,7 @@ export default class MonaiLabelPanel extends Component<any, any> {
       type: problems.length ? 'warning' : 'success',
       duration: problems.length ? 10000 : 4000,
     });
+    return true; // loaded (the early returns above: not loaded)
   };
 
   resetSegmentation = () => {
